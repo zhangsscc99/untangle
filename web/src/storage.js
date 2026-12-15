@@ -1,6 +1,6 @@
 // Cross-mode persistent progress, star pooling, streaks, achievements & palette unlocks (zero DOM deps)
 
-import { PALETTES, ACHIEVEMENTS } from './constants.js';
+import { PALETTES, ACHIEVEMENTS, REWARD_GATE_MODES, REVIVE_CONFIG } from './constants.js';
 import { TOTAL_LEVELS, BOSS_SPECS } from './levels.js';
 import { computeStarRating } from './modes.js';
 
@@ -60,6 +60,12 @@ export function createDefaultSave() {
     theme: 'earbud',
     palette: 'classic',
     soundEnabled: true,
+    rewardGateMode: REVIVE_CONFIG.rewardGateDefaultMode,
+    dailyRevive: {
+      dateKey: null,
+      usedFree: 0,
+      usedReward: 0,
+    },
   };
 }
 
@@ -84,6 +90,13 @@ export function loadSave(storage = getDefaultStorage()) {
       zenCleared: Number(parsed.zenCleared) || 0,
       achievements: { ...(parsed.achievements || {}) },
       stats: { ...base.stats, ...(parsed.stats || {}) },
+      rewardGateMode: parsed.rewardGateMode === REWARD_GATE_MODES.OFF
+        ? REWARD_GATE_MODES.OFF
+        : REWARD_GATE_MODES.PLACEHOLDER,
+      dailyRevive: {
+        ...base.dailyRevive,
+        ...(parsed.dailyRevive && typeof parsed.dailyRevive === 'object' ? parsed.dailyRevive : {}),
+      },
       unlockedLevel: Math.max(1, Math.min(TOTAL_LEVELS, Number(parsed.unlockedLevel) || 1)),
       currentLevel: Math.max(1, Math.min(TOTAL_LEVELS, Number(parsed.currentLevel) || 1)),
     };
@@ -477,6 +490,9 @@ export function updatePreferences(save, patch, storage = getDefaultStorage()) {
   }
   if (typeof patch.soundEnabled === 'boolean') {
     nextSave.soundEnabled = patch.soundEnabled;
+  }
+  if (patch.rewardGateMode === REWARD_GATE_MODES.OFF || patch.rewardGateMode === REWARD_GATE_MODES.PLACEHOLDER) {
+    nextSave.rewardGateMode = patch.rewardGateMode;
   }
   persistSave(nextSave, storage);
   return nextSave;

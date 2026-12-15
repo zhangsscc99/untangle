@@ -13,6 +13,7 @@ import {
   canUseHint,
   consumeHint,
   tickModeTimer,
+  reviveSession,
   applyMoveResult,
   evaluateModeClear,
 } from '../src/modes.js';
@@ -198,4 +199,72 @@ test('Zen mode rules: strictly zero step penalty and zero failure even on many m
     assert.equal(out.failed, false, 'Zen mode never fails');
   }
   assert.equal(sess.status, 'playing');
+});
+
+test('Classic failure rules: L1-3 never fail; L4 fails on par moves exhausted; L8 fails on timeout or moves exhausted', () => {
+  // Levels 1-3: strictly zero failure regardless of move count
+  for (const id of [1, 2, 3]) {
+    const lv = generateLevel(id);
+    const sess = createModeSession('classic', lv);
+    assert.equal(sess.moveLimit, null);
+    assert.equal(sess.timeLimitSec, null);
+    for (let i = 0; i < 25; i++) {
+      const out = applyMoveResult(sess, {
+        crossingsBefore: 6,
+        crossingsAfter: 6,
+        tightening: { tightened: false, deadKnot: false, penaltyMoves: 0, timePenaltySec: 0, tension: 0.4, knotState: 'tangled' },
+      });
+      assert.equal(out.failed, false, `L${id} must never fail`);
+    }
+    assert.equal(sess.status, 'playing');
+  }
+
+  // Level 4: step limit (par) enforced -> out_of_moves fail
+  const l4 = generateLevel(4);
+  const s4 = createModeSession('classic', l4);
+  assert.equal(s4.moveLimit, l4.par);
+  assert.equal(s4.timeLimitSec, null);
+  for (let i = 0; i < s4.moveLimit - 1; i++) {
+    const out = applyMoveResult(s4, {
+      crossingsBefore: 8,
+      crossingsAfter: 6,
+      tightening: { tightened: false, deadKnot: false, penaltyMoves: 0, timePenaltySec: 0, tension: 0.3, knotState: 'loose' },
+    });
+    assert.equal(out.failed, false);
+  }
+  const failMove = applyMoveResult(s4, {
+    crossingsBefore: 6,
+    crossingsAfter: 4,
+    tightening: { tightened: false, deadKnot: false, penaltyMoves: 0, timePenaltySec: 0, tension: 0.2, knotState: 'loose' },
+  });
+  assert.equal(failMove.failed, true);
+  assert.equal(failMove.failReason, 'out_of_moves');
+  assert.equal(s4.status, 'failed');
+
+  // Revive on L4 refills moves to 0 (full par available again) and restores playing state
+  const rev4 = reviveSession(s4);
+  assert.equal(rev4.ok, true);
+  assert.equal(s4.status, 'playing');
+  assert.equal(s4.failReason, null);
+  assert.equal(s4.moves, 0);
+  assert.equal(rev4.movesRefilledTo, l4.par);
+
+  // Level 8: timed + step limit -> timeout triggers failed state, revive adds time & restores playing
+  const l8 = generateLevel(8);
+  const s8 = createModeSession('classic', l8);
+  assert.ok(s8.timeLimitSec > 0, 'L8 must have positive timeLimitSec');
+  const tickHalf = tickModeTimer(s8, s8.timeLimitSec - 5);
+  assert.equal(tickHalf.expired, false);
+  assert.equal(s8.status, 'playing');
+
+  const tickEnd = tickModeTimer(s8, 6);
+  assert.equal(tickEnd.expired, true);
+  assert.equal(s8.status, 'failed');
+  assert.equal(s8.failReason, 'timeout');
+
+  const rev8 = reviveSession(s8);
+  assert.equal(rev8.ok, true);
+  assert.equal(s8.status, 'playing');
+  assert.ok(s8.timeRemainingSec >= 20, `expected revive time refill, got ${s8.timeRemainingSec}`);
+  assert.equal(s8.moves, 0);
 });

@@ -142,9 +142,9 @@
         <!-- Out-of-Moves / Timeout Overlay Card -->
         <div id="fail-overlay" class="overlay-backdrop hidden" data-testid="fail-overlay" role="dialog" aria-modal="true">
           <div class="result-card fail-card">
-            <div class="result-eyebrow" id="fail-eyebrow" data-testid="fail-eyebrow">步数耗尽</div>
-            <h2 class="result-title" id="fail-title" data-testid="fail-title">差一点就解开了！</h2>
-            <p class="result-sub" id="fail-desc" data-testid="fail-desc">还剩 2 处交叉，再试一次马上过关。</p>
+            <div class="result-eyebrow" id="fail-eyebrow" data-testid="fail-eyebrow">步数用完</div>
+            <h2 class="result-title" id="fail-title" data-testid="fail-title">过关失败</h2>
+            <p class="result-sub" id="fail-desc" data-testid="fail-desc">还差 2 处交叉，盘面已锁定。</p>
             <div class="result-metrics hidden" id="fail-rush-metrics">
               <div class="metric-item">
                 <span class="metric-label">总得分</span>
@@ -159,8 +159,29 @@
                 <strong id="fail-rush-best">0</strong>
               </div>
             </div>
+            <div id="fail-revive-meta" class="revive-meta" data-testid="fail-revive-meta">今日免费复活：剩余 3/3 次 · 回满步数并保留盘面</div>
+            <div class="result-actions fail-actions">
+              <button id="btn-fail-retry" class="btn btn-secondary" type="button" data-testid="btn-fail-retry">再试一次（免费）</button>
+              <button id="btn-fail-revive" class="btn btn-revive" type="button" data-testid="btn-fail-revive">免费复活 (3/3)</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- In-Board Pluggable Reward Gate Placeholder Overlay (NOT a real ad SDK) -->
+        <div id="reward-gate-overlay" class="overlay-backdrop hidden" data-testid="reward-gate-overlay" role="dialog" aria-modal="true">
+          <div class="result-card gate-card">
+            <div class="result-eyebrow gate-eyebrow" data-testid="gate-eyebrow">激励复活 · 占位演示（未接入广告）</div>
+            <h2 class="result-title" id="gate-title" data-testid="gate-title">正在准备复活机会</h2>
+            <div class="gate-timer-box">
+              <strong id="gate-countdown" class="gate-countdown" data-testid="gate-countdown">3s</strong>
+              <div class="gate-progress-track">
+                <div id="gate-progress-fill" class="gate-progress-fill" style="width: 0%"></div>
+              </div>
+            </div>
+            <p class="result-sub gate-note" id="gate-note">可插拔 rewardGate 占位实现，预留未来广告接口。倒计时完成才发放复活，取消不发放。</p>
             <div class="result-actions">
-              <button id="btn-fail-retry" class="btn btn-primary" type="button" data-testid="btn-fail-retry">立刻重开</button>
+              <button id="btn-gate-cancel" class="btn btn-secondary" type="button" data-testid="btn-gate-cancel">取消</button>
+              <button id="btn-gate-claim" class="btn btn-revive" type="button" data-testid="btn-gate-claim" disabled>等待 3s…</button>
             </div>
           </div>
         </div>
@@ -242,6 +263,17 @@
         </div>
 
         <div id="palette-grid" class="palette-grid" data-testid="palette-grid"></div>
+
+        <div class="gate-setting-row" data-testid="gate-setting-row">
+          <div class="gate-setting-info">
+            <strong>激励复活占位（rewardGate）</strong>
+            <small>每日免费额度用尽后的可插拔占位开关</small>
+          </div>
+          <div class="gate-mode-chips">
+            <button type="button" id="gate-mode-placeholder" class="zen-chip active" data-gate-mode="placeholder" data-testid="gate-mode-placeholder">占位</button>
+            <button type="button" id="gate-mode-off" class="zen-chip" data-gate-mode="off" data-testid="gate-mode-off">关闭</button>
+          </div>
+        </div>
       </div>
     </div>
 

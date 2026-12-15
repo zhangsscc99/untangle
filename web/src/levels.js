@@ -29,52 +29,55 @@ import {
 
 export const LEVEL_SPECS = [
   // Chapter 1: 初遇绕线 (Levels 1-6)
-  { id: 1, chapter: 1, name: '第一缕线', ropeCount: 2, targetCrossings: 2, minMoves: 1, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'tutorial_drag', estimatedWinRate: '99%', hookTrigger: '手势引导 + 秒解首胜 + 彩纸动效' },
-  { id: 2, chapter: 1, name: '双向解扣', ropeCount: 2, targetCrossings: 4, minMoves: 2, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '95%', hookTrigger: '立体压线初体验 + 三星首评' },
-  { id: 3, chapter: 1, name: '双环相扣', ropeCount: 2, targetCrossings: 4, minMoves: 2, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '92%', hookTrigger: '3 连胜火苗 + 解锁「马卡龙软糖」' },
-  { id: 4, chapter: 1, name: '三线初结', ropeCount: 3, targetCrossings: 6, minMoves: 3, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'multi_rope', estimatedWinRate: '84%', hookTrigger: '正式去提示环 + 上下穿插 + 不可一步清零' },
-  { id: 5, chapter: 1, name: '三角互锁', ropeCount: 3, targetCrossings: 8, minMoves: 4, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '79%', hookTrigger: '解交叉连击 + 防收紧手感' },
-  { id: 6, chapter: 1, name: '初章死结', ropeCount: 3, targetCrossings: 10, minMoves: 4, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '75%', hookTrigger: 'Ch1 通关里程碑 + 多模式解锁感' },
+  // L1: minimal tutorial (2 ropes, 1 move, no fail). L2-L3: REAL 3-rope braided tangles (no fail, multi-step!).
+  // L4: FIRST pressure dimension unlocked -> move_limit (par). Ratio <= 2.00x.
+  { id: 1, chapter: 1, name: '第一缕线', ropeCount: 2, targetCrossings: 2, minMoves: 1, par: null, moveLimit: null, timeLimitSec: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'tutorial_drag', estimatedWinRate: '99%', hookTrigger: '一句+一手势极简引导，零答卷感秒上手' },
+  { id: 2, chapter: 1, name: '三线初结', ropeCount: 3, targetCrossings: 6, minMoves: 3, par: null, moveLimit: null, timeLimitSec: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'multi_rope', estimatedWinRate: '88%', hookTrigger: '第2关即真打结：三绳上下交替编织，不可一拖就开' },
+  { id: 3, chapter: 1, name: '三角互锁', ropeCount: 3, targetCrossings: 8, minMoves: 3, par: null, moveLimit: null, timeLimitSec: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '84%', hookTrigger: '零惩罚心流上瘾期 + 3连胜解锁「马卡龙软糖」' },
+  { id: 4, chapter: 1, name: '步数初试', ropeCount: 3, targetCrossings: 8, minMoves: 4, par: 8, moveLimit: 8, timeLimitSec: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'move_limit', estimatedWinRate: '76%', hookTrigger: '第1层压力解锁：步数上限(par 2.00×) + 拉紧罚步' },
+  { id: 5, chapter: 1, name: '三线收紧', ropeCount: 3, targetCrossings: 10, minMoves: 4, par: 8, moveLimit: 8, timeLimitSec: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '72%', hookTrigger: '防死结收紧 + 步数精打细算' },
+  { id: 6, chapter: 1, name: '四线交锋', ropeCount: 4, targetCrossings: 10, minMoves: 5, par: 10, moveLimit: 10, timeLimitSec: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '68%', hookTrigger: 'Ch1 通关里程碑 + 四绳立体交织' },
 
-  // Chapter 2: 木钉迷阵 (Levels 7-12)
-  { id: 7, chapter: 2, name: '绕柱而行', ropeCount: 3, targetCrossings: 10, minMoves: 5, moveLimit: null, pegCount: 1, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'peg', estimatedWinRate: '74%', hookTrigger: '障碍钉光环演示 + 绕钉脱环' },
-  { id: 8, chapter: 2, name: '四线围钉', ropeCount: 4, targetCrossings: 12, minMoves: 5, moveLimit: null, pegCount: 1, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '71%', hookTrigger: '四线互锁编织 + 12★ 赛博霓虹' },
-  { id: 9, chapter: 2, name: '双钉门扉', ropeCount: 4, targetCrossings: 12, minMoves: 5, moveLimit: null, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '68%', hookTrigger: '极速重开 + 连击音效升调' },
-  { id: 10, chapter: 2, name: '穿廊解结', ropeCount: 4, targetCrossings: 14, minMoves: 6, moveLimit: null, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '65%', hookTrigger: 'L10 进阶 6 步深结 + 还差 1 处张力' },
-  { id: 11, chapter: 2, name: '回旋绕柱', ropeCount: 4, targetCrossings: 16, minMoves: 6, moveLimit: null, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '63%', hookTrigger: '多环双拖解开成就感' },
-  { id: 12, chapter: 2, name: '三钉困阵', ropeCount: 5, targetCrossings: 16, minMoves: 7, moveLimit: null, pegCount: 3, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '60%', hookTrigger: 'Ch2 通关徽章' },
+  // Chapter 2: 钉阵计时 (Levels 7-12)
+  // L7: spatial obstacle peg. L8: SECOND pressure dimension unlocked -> time_limit!
+  { id: 7, chapter: 2, name: '绕柱而行', ropeCount: 4, targetCrossings: 12, minMoves: 5, par: 10, moveLimit: 10, timeLimitSec: null, pegCount: 1, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'peg', estimatedWinRate: '66%', hookTrigger: '障碍钉光环提示 + 绕钉脱环' },
+  { id: 8, chapter: 2, name: '分秒必争', ropeCount: 4, targetCrossings: 12, minMoves: 5, par: 9, moveLimit: 9, timeLimitSec: 75, pegCount: 1, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'time_limit', estimatedWinRate: '62%', hookTrigger: '第2层压力解锁：限时倒计时(75s) + 12★赛博霓虹' },
+  { id: 9, chapter: 2, name: '双钉门扉', ropeCount: 4, targetCrossings: 14, minMoves: 5, par: 9, moveLimit: 9, timeLimitSec: 75, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '59%', hookTrigger: '双钉窄廊 + 限步限时双重节奏' },
+  { id: 10, chapter: 2, name: '穿廊解结', ropeCount: 4, targetCrossings: 14, minMoves: 6, par: 11, moveLimit: 11, timeLimitSec: 80, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '57%', hookTrigger: 'L10 进阶 6 步深结 + 还差 1 处张力' },
+  { id: 11, chapter: 2, name: '回旋绕柱', ropeCount: 4, targetCrossings: 16, minMoves: 6, par: 11, moveLimit: 11, timeLimitSec: 80, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '55%', hookTrigger: '多环双拖解开成就感' },
+  { id: 12, chapter: 2, name: '三钉困阵', ropeCount: 5, targetCrossings: 16, minMoves: 7, par: 12, moveLimit: 12, timeLimitSec: 85, pegCount: 3, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '52%', hookTrigger: 'Ch2 通关徽章 + par 收窄至 1.71×' },
 
   // Chapter 3: 步步精打 (Levels 13-18)
-  { id: 13, chapter: 3, name: '精准起步', ropeCount: 5, targetCrossings: 16, minMoves: 7, moveLimit: 16, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'move_limit', estimatedWinRate: '62%', hookTrigger: '限步槽高亮 + 拉紧罚步策略感' },
-  { id: 14, chapter: 3, name: '五线经纬', ropeCount: 5, targetCrossings: 18, minMoves: 8, moveLimit: 17, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '58%', hookTrigger: '24★ 解锁「京都抹茶」' },
-  { id: 15, chapter: 3, name: '节制牵引', ropeCount: 5, targetCrossings: 18, minMoves: 8, moveLimit: 17, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '56%', hookTrigger: '剩余步数紧迫感 + 无提示冲 3★' },
-  { id: 16, chapter: 3, name: '三钉交织', ropeCount: 5, targetCrossings: 20, minMoves: 8, moveLimit: 18, pegCount: 3, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '54%', hookTrigger: '高连击粒子爆发' },
-  { id: 17, chapter: 3, name: '步步为营', ropeCount: 5, targetCrossings: 20, minMoves: 9, moveLimit: 19, pegCount: 3, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '51%', hookTrigger: '先松外层再抽内芯' },
-  { id: 18, chapter: 3, name: '精算终局', ropeCount: 5, targetCrossings: 22, minMoves: 9, moveLimit: 19, pegCount: 3, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '49%', hookTrigger: 'Ch3 通关里程碑' },
+  { id: 13, chapter: 3, name: '精准起步', ropeCount: 5, targetCrossings: 18, minMoves: 7, par: 12, moveLimit: 12, timeLimitSec: 85, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '51%', hookTrigger: '五线高密缠结 + 策略容错收窄' },
+  { id: 14, chapter: 3, name: '五线经纬', ropeCount: 5, targetCrossings: 18, minMoves: 8, par: 13, moveLimit: 13, timeLimitSec: 85, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '49%', hookTrigger: '24★ 解锁「京都抹茶」' },
+  { id: 15, chapter: 3, name: '节制牵引', ropeCount: 5, targetCrossings: 20, minMoves: 8, par: 13, moveLimit: 13, timeLimitSec: 85, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '47%', hookTrigger: '剩余步数紧迫感 + 无提示冲 3★' },
+  { id: 16, chapter: 3, name: '三钉交织', ropeCount: 5, targetCrossings: 20, minMoves: 8, par: 13, moveLimit: 13, timeLimitSec: 90, pegCount: 3, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '45%', hookTrigger: '高连击粒子爆发' },
+  { id: 17, chapter: 3, name: '步步为营', ropeCount: 5, targetCrossings: 22, minMoves: 9, par: 15, moveLimit: 15, timeLimitSec: 90, pegCount: 3, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '43%', hookTrigger: '先松外层再抽内芯' },
+  { id: 18, chapter: 3, name: '精算终局', ropeCount: 5, targetCrossings: 22, minMoves: 9, par: 15, moveLimit: 15, timeLimitSec: 90, pegCount: 3, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '41%', hookTrigger: 'Ch3 通关里程碑' },
 
   // Chapter 4: 中段牵引 (Levels 19-24)
-  { id: 19, chapter: 4, name: '握持中枢', ropeCount: 6, targetCrossings: 22, minMoves: 9, moveLimit: 19, pegCount: 2, midGripCount: 1, lockedCount: 0, nestedChords: false, newMechanic: 'mid_grip', estimatedWinRate: '52%', hookTrigger: '中段发光套筒演示' },
-  { id: 20, chapter: 4, name: '双袖十步', ropeCount: 6, targetCrossings: 24, minMoves: 10, moveLimit: 20, pegCount: 2, midGripCount: 1, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '48%', hookTrigger: 'L20 迈入 10 步深水区' },
-  { id: 21, chapter: 4, name: '窄道回旋', ropeCount: 6, targetCrossings: 24, minMoves: 10, moveLimit: 20, pegCount: 3, midGripCount: 2, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '46%', hookTrigger: '42★ 解锁「落日橘海」' },
-  { id: 22, chapter: 4, name: '六线华章', ropeCount: 6, targetCrossings: 26, minMoves: 10, moveLimit: 21, pegCount: 3, midGripCount: 2, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '44%', hookTrigger: '连胜保卫战' },
-  { id: 23, chapter: 4, name: '织梭穿针', ropeCount: 6, targetCrossings: 26, minMoves: 11, moveLimit: 22, pegCount: 3, midGripCount: 2, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '42%', hookTrigger: '无提示 3★ 荣耀' },
-  { id: 24, chapter: 4, name: '牵引大师', ropeCount: 6, targetCrossings: 28, minMoves: 11, moveLimit: 22, pegCount: 3, midGripCount: 3, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '40%', hookTrigger: 'Ch4 通关里程碑' },
+  { id: 19, chapter: 4, name: '握持中枢', ropeCount: 6, targetCrossings: 22, minMoves: 9, par: 14, moveLimit: 14, timeLimitSec: 95, pegCount: 2, midGripCount: 1, lockedCount: 0, nestedChords: false, newMechanic: 'mid_grip', estimatedWinRate: '42%', hookTrigger: '中段发光套筒演示 + par 1.56×' },
+  { id: 20, chapter: 4, name: '双袖十步', ropeCount: 6, targetCrossings: 24, minMoves: 10, par: 16, moveLimit: 16, timeLimitSec: 95, pegCount: 2, midGripCount: 1, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '39%', hookTrigger: 'L20 迈入 10 步深水区' },
+  { id: 21, chapter: 4, name: '窄道回旋', ropeCount: 6, targetCrossings: 24, minMoves: 10, par: 16, moveLimit: 16, timeLimitSec: 95, pegCount: 3, midGripCount: 2, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '37%', hookTrigger: '42★ 解锁「落日橘海」' },
+  { id: 22, chapter: 4, name: '六线华章', ropeCount: 6, targetCrossings: 26, minMoves: 10, par: 15, moveLimit: 15, timeLimitSec: 95, pegCount: 3, midGripCount: 2, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '36%', hookTrigger: '连胜保卫战 + par 1.50×' },
+  { id: 23, chapter: 4, name: '织梭穿针', ropeCount: 6, targetCrossings: 26, minMoves: 11, par: 17, moveLimit: 17, timeLimitSec: 100, pegCount: 3, midGripCount: 2, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '34%', hookTrigger: '无提示 3★ 荣耀' },
+  { id: 24, chapter: 4, name: '牵引大师', ropeCount: 6, targetCrossings: 28, minMoves: 11, par: 17, moveLimit: 17, timeLimitSec: 100, pegCount: 3, midGripCount: 3, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '33%', hookTrigger: 'Ch4 通关里程碑' },
 
-  // Chapter 5: 铁索锚定 (Levels 25-30)
-  { id: 25, chapter: 5, name: '铁索横江', ropeCount: 7, targetCrossings: 28, minMoves: 11, moveLimit: 22, pegCount: 2, midGripCount: 1, lockedCount: 1, nestedChords: false, newMechanic: 'locked_rope', estimatedWinRate: '43%', hookTrigger: '金属铆钉锚定线演示' },
-  { id: 26, chapter: 5, name: '绕锚解结', ropeCount: 7, targetCrossings: 30, minMoves: 11, moveLimit: 23, pegCount: 2, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '40%', hookTrigger: '上下分区跨锚绕线' },
-  { id: 27, chapter: 5, name: '七弦初鸣', ropeCount: 7, targetCrossings: 30, minMoves: 11, moveLimit: 24, pegCount: 2, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '38%', hookTrigger: '65★ 解锁「鎏金织锦」' },
-  { id: 28, chapter: 5, name: '铜钉封喉', ropeCount: 7, targetCrossings: 32, minMoves: 12, moveLimit: 24, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '36%', hookTrigger: '死结逃生徽章' },
-  { id: 29, chapter: 5, name: '千丝万缕', ropeCount: 8, targetCrossings: 32, minMoves: 12, moveLimit: 25, pegCount: 2, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '34%', hookTrigger: '多层压线极限追踪' },
-  { id: 30, chapter: 5, name: '铁索终试', ropeCount: 8, targetCrossings: 34, minMoves: 12, moveLimit: 25, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '33%', hookTrigger: '30 关大师里程碑' },
+  // Chapter 5: 铁索锚定 (Levels 25-30) — par ratio tightens to 1.42x–1.50x
+  { id: 25, chapter: 5, name: '铁索横江', ropeCount: 7, targetCrossings: 28, minMoves: 11, par: 16, moveLimit: 16, timeLimitSec: 105, pegCount: 2, midGripCount: 1, lockedCount: 1, nestedChords: false, newMechanic: 'locked_rope', estimatedWinRate: '34%', hookTrigger: '金属铆钉锚定线演示 + par 1.45×' },
+  { id: 26, chapter: 5, name: '绕锚解结', ropeCount: 7, targetCrossings: 30, minMoves: 11, par: 16, moveLimit: 16, timeLimitSec: 105, pegCount: 2, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '32%', hookTrigger: '上下分区跨锚绕线' },
+  { id: 27, chapter: 5, name: '七弦初鸣', ropeCount: 7, targetCrossings: 30, minMoves: 11, par: 16, moveLimit: 16, timeLimitSec: 105, pegCount: 2, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '31%', hookTrigger: '65★ 解锁「鎏金织锦」' },
+  { id: 28, chapter: 5, name: '铜钉封喉', ropeCount: 7, targetCrossings: 32, minMoves: 12, par: 18, moveLimit: 18, timeLimitSec: 105, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '29%', hookTrigger: '死结逃生徽章' },
+  { id: 29, chapter: 5, name: '千丝万缕', ropeCount: 8, targetCrossings: 32, minMoves: 12, par: 18, moveLimit: 18, timeLimitSec: 110, pegCount: 2, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '28%', hookTrigger: '多层压线极限追踪' },
+  { id: 30, chapter: 5, name: '铁索终试', ropeCount: 8, targetCrossings: 34, minMoves: 12, par: 17, moveLimit: 17, timeLimitSec: 110, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '27%', hookTrigger: '30 关大师里程碑 + par 1.42×' },
 
-  // Chapter 6: 宗师死结 (Levels 31-36)
-  { id: 31, chapter: 6, name: '套弦迷宫', ropeCount: 8, targetCrossings: 34, minMoves: 13, moveLimit: 26, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: true, newMechanic: 'nested_weave', estimatedWinRate: '35%', hookTrigger: '嵌套弦阵首次登场，彻底告别一眼看穿' },
-  { id: 32, chapter: 6, name: '内外双扣', ropeCount: 8, targetCrossings: 36, minMoves: 13, moveLimit: 27, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '32%', hookTrigger: '沿线追根溯源' },
-  { id: 33, chapter: 6, name: '四钉锁巢', ropeCount: 8, targetCrossings: 36, minMoves: 13, moveLimit: 27, pegCount: 4, midGripCount: 2, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '30%', hookTrigger: '高阶 4 钉穿绕' },
-  { id: 34, chapter: 6, name: '八线乱麻', ropeCount: 8, targetCrossings: 38, minMoves: 14, moveLimit: 28, pegCount: 4, midGripCount: 2, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '28%', hookTrigger: '8 绳满编高密度线团' },
-  { id: 35, chapter: 6, name: '九转回结', ropeCount: 8, targetCrossings: 40, minMoves: 14, moveLimit: 29, pegCount: 4, midGripCount: 3, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '26%', hookTrigger: '极限步数精算' },
-  { id: 36, chapter: 6, name: '宗师终结', ropeCount: 8, targetCrossings: 42, minMoves: 15, moveLimit: 30, pegCount: 4, midGripCount: 3, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '24%', hookTrigger: '全 36 关通关荣耀 + 满星收集' },
+  // Chapter 6: 宗师死结 (Levels 31-36) — par ratio tightens to 1.33x–1.46x
+  { id: 31, chapter: 6, name: '套弦迷宫', ropeCount: 8, targetCrossings: 34, minMoves: 13, par: 19, moveLimit: 19, timeLimitSec: 115, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: true, newMechanic: 'nested_weave', estimatedWinRate: '28%', hookTrigger: '嵌套弦阵首次登场 + par 1.46×' },
+  { id: 32, chapter: 6, name: '内外双扣', ropeCount: 8, targetCrossings: 36, minMoves: 13, par: 19, moveLimit: 19, timeLimitSec: 115, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '26%', hookTrigger: '沿线追根溯源' },
+  { id: 33, chapter: 6, name: '四钉锁巢', ropeCount: 8, targetCrossings: 36, minMoves: 13, par: 18, moveLimit: 18, timeLimitSec: 115, pegCount: 4, midGripCount: 2, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '25%', hookTrigger: '高阶 4 钉穿绕 + par 1.38×' },
+  { id: 34, chapter: 6, name: '八线乱麻', ropeCount: 8, targetCrossings: 38, minMoves: 14, par: 20, moveLimit: 20, timeLimitSec: 120, pegCount: 4, midGripCount: 2, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '23%', hookTrigger: '8 绳满编高密度线团' },
+  { id: 35, chapter: 6, name: '九转回结', ropeCount: 8, targetCrossings: 40, minMoves: 14, par: 19, moveLimit: 19, timeLimitSec: 120, pegCount: 4, midGripCount: 3, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '22%', hookTrigger: '极限步数精算 + par 1.36×' },
+  { id: 36, chapter: 6, name: '宗师终结', ropeCount: 8, targetCrossings: 42, minMoves: 15, par: 20, moveLimit: 20, timeLimitSec: 120, pegCount: 4, midGripCount: 3, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '20%', hookTrigger: '全 36 关宗师荣耀 + par 1.33×' },
 ];
 
 export const TOTAL_LEVELS = LEVEL_SPECS.length;
@@ -706,7 +709,7 @@ function buildHandcraftedTutorial(spec, solved) {
 export function generateTangledLevel(spec, seedKey) {
   const cx = BOARD_W * 0.5;
   const cy = BOARD_H * 0.5;
-  const maxAttempts = 96;
+  const maxAttempts = 160;
   const requireNonSingleDrag = spec.minMoves >= 3;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -714,8 +717,8 @@ export function generateTangledLevel(spec, seedKey) {
     const solved = buildSolvedLayout(spec, rng);
     if (countCrossings(solved.ropes) !== 0) continue;
 
-    // Handcrafted opening trilogy (Levels 1-3)
-    if (spec.id >= 1 && spec.id <= 3 && !spec.isDaily && !spec.isBoss && !spec.isPar && !spec.isZen && !spec.isRush) {
+    // Handcrafted minimal tutorial ONLY on Level 1; Levels 2+ are genuine multi-step braided tangles!
+    if (spec.id === 1 && !spec.isDaily && !spec.isBoss && !spec.isPar && !spec.isZen && !spec.isRush) {
       const built = buildHandcraftedTutorial(spec, solved);
       if (built) {
         const curC = countCrossings(built.ropes);
@@ -781,7 +784,15 @@ export function generateTangledLevel(spec, seedKey) {
       });
     }
 
-    for (const rid of shuffledIds) {
+    const baseEarBudget = spec.moveLimit !== null && spec.moveLimit !== undefined && draggableIds.length >= 6
+      ? Math.max(2, Math.min(draggableIds.length, spec.moveLimit - draggableIds.length - (attempt % 3)))
+      : draggableIds.length;
+    const earBudget = draggableIds.length >= 6 && attempt % 4 === 3
+      ? Math.max(2, baseEarBudget - 1)
+      : baseEarBudget;
+
+    for (let idx = 0; idx < shuffledIds.length; idx++) {
+      const rid = shuffledIds[idx];
       const rope = workRopes.find((r) => r.id === rid);
       const h = homeTargets[rid];
       const ang = Math.atan2(h.y - cy, h.x - cx);
@@ -803,7 +814,9 @@ export function generateTangledLevel(spec, seedKey) {
         }
       }
       applyDirectOp(rid, leftNode, lDest);
-      applyDirectOp(rid, rightNode, rDest);
+      if (idx < earBudget) {
+        applyDirectOp(rid, rightNode, rDest);
+      }
     }
 
     // Stage 2: Calibrate crossing count precisely to spec.targetCrossings (up or down!)

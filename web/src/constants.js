@@ -46,6 +46,21 @@ export const HINT_CONFIG = {
   starCapOnUse: 2,
 };
 
+export const REWARD_GATE_MODES = {
+  OFF: 'off',
+  PLACEHOLDER: 'placeholder',
+};
+
+export const REVIVE_CONFIG = {
+  dailyFreeQuota: 3,
+  classicTimeReviveBonusSec: 30,
+  rushTimeReviveBonusSec: 25,
+  minTimeAfterMoveReviveSec: 20,
+  rewardGateDefaultMode: REWARD_GATE_MODES.PLACEHOLDER,
+  rewardGateCountdownSec: 3,
+  rewardGateTimeoutSec: 15,
+};
+
 export const GAME_MODES = {
   classic: {
     id: 'classic',
@@ -252,9 +267,9 @@ export const PALETTES = [
 ];
 
 export const CHAPTERS = [
-  { id: 1, name: '初遇绕线', subtitle: '上下穿插与初识解结', color: '#E85D5A', start: 1, end: 6 },
-  { id: 2, name: '木钉迷阵', subtitle: '绕钉穿行与防收紧', color: '#E89B2D', start: 7, end: 12 },
-  { id: 3, name: '步步精打', subtitle: '步数受限精准解结', color: '#2CA58D', start: 13, end: 18 },
+  { id: 1, name: '初遇绕线', subtitle: '立体编织与步数上限初试', color: '#E85D5A', start: 1, end: 6 },
+  { id: 2, name: '钉阵计时', subtitle: '固定障碍钉与限时倒计时', color: '#E89B2D', start: 7, end: 12 },
+  { id: 3, name: '步步精打', subtitle: '五线深结与严控步数', color: '#2CA58D', start: 13, end: 18 },
   { id: 4, name: '中段牵引', subtitle: '仅可握持中段套筒', color: '#3A86D4', start: 19, end: 24 },
   { id: 5, name: '铁索锚定', subtitle: '锚定铁索与多层压线', color: '#8B5CF6', start: 25, end: 30 },
   { id: 6, name: '宗师死结', subtitle: '嵌套弦阵与八线大结', color: '#E0569C', start: 31, end: 36 },
@@ -263,31 +278,35 @@ export const CHAPTERS = [
 export const MECHANIC_INFO = {
   tutorial_drag: {
     label: '拖动解线',
-    tip: '按住彩色绳身向箭头方向拖动，交叉归零即可过关！',
+    tip: '按住绳身拖动，解开所有交叉。',
   },
   multi_rope: {
-    label: '立体穿插',
-    tip: '观察阴影判断哪根压在上方，先松开上层线；拉错方向会拉紧线团！',
+    label: '三线打结',
+    tip: '观察上下阴影，先松开压在上层的线。',
+  },
+  move_limit: {
+    label: '步数上限',
+    tip: '步数用完将判失败，拉紧死结还会额外罚步。',
   },
   peg: {
     label: '固定障碍钉',
-    tip: '铜木钉会挡住绳子，拖动绳身绕过障碍钉再解开！',
+    tip: '铜木钉不可穿透，拖绳绕行解开。',
   },
-  move_limit: {
-    label: '步数限制',
-    tip: '步数有限，拉紧打结会额外罚步，先理清压线顺序再动手！',
+  time_limit: {
+    label: '限时倒计时',
+    tip: '时间归零将判失败，抓紧节奏理清线团。',
   },
   mid_grip: {
     label: '中段牵引',
-    tip: '带发光套筒的绳子只能拖动中段发光区域！',
+    tip: '发光套筒绳仅可拖动中段区域。',
   },
   locked_rope: {
     label: '固定锚定线',
-    tip: '带金属铆钉的锚定线不可拖动，请移动其他绳子绕开它！',
+    tip: '铆钉锚定线不可拖动，请移动其他绳绕开。',
   },
   nested_weave: {
     label: '嵌套弦阵',
-    tip: '绳子端点内外套叠，沿线追踪起点与终点，由外向内层层解开！',
+    tip: '端点内外套叠，由外向内层层理清。',
   },
 };
 

@@ -1115,3 +1115,123 @@ body.theme-dark .stat-combo {
 .action-btn.cooldown {
   opacity: 0.62;
 }
+
+/* Board Lock State & Revive / RewardGate Placeholder UI */
+.board-frame.board-locked #game-canvas {
+  pointer-events: none;
+  filter: saturate(0.82);
+}
+
+.revive-meta {
+  margin-bottom: 12px;
+  padding: 7px 10px;
+  border-radius: 11px;
+  background: var(--bg-shell);
+  border: 1px solid var(--border-soft);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  line-height: 1.35;
+}
+
+.fail-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.btn-revive {
+  background: linear-gradient(135deg, #2CA58D, #1F8A75);
+  color: #FFFFFF;
+  box-shadow: 0 6px 14px rgba(44, 165, 141, 0.32);
+}
+
+.btn-revive:disabled {
+  background: var(--bg-shell);
+  color: var(--text-muted);
+  border: 1px solid var(--border-soft);
+  box-shadow: none;
+  cursor: not-allowed;
+  opacity: 0.72;
+}
+
+.gate-card {
+  border-color: rgba(44, 165, 141, 0.42);
+}
+
+.gate-eyebrow {
+  color: var(--mint);
+}
+
+.gate-timer-box {
+  margin: 8px 0 12px;
+  padding: 12px;
+  border-radius: 14px;
+  background: var(--bg-shell);
+  border: 1px solid var(--border-soft);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.gate-countdown {
+  font-size: 28px;
+  font-weight: 900;
+  color: var(--mint);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.gate-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(120, 110, 96, 0.2);
+  overflow: hidden;
+}
+
+.gate-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2CA58D, #4CC9B0);
+  transition: width 0.08s linear;
+}
+
+.gate-note {
+  font-size: 11.5px;
+  line-height: 1.4;
+  margin-bottom: 14px;
+}
+
+.gate-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--bg-shell);
+  border: 1px solid var(--border-soft);
+}
+
+.gate-setting-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gate-setting-info strong {
+  font-size: 12px;
+}
+
+.gate-setting-info small {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.gate-mode-chips {
+  display: flex;
+  gap: 5px;
+  flex-shrink: 0;
+}
