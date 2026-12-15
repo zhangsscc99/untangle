@@ -9,11 +9,22 @@ import {
   PEG_CLEARANCE,
   KNOT_CONFIG,
 } from '../src/constants.js';
-import { dist, pointToSegment, findCrossings } from '../src/geometry.js';
+import {
+  dist,
+  pointToSegment,
+  findCrossings,
+  computePegWinding,
+  evaluateBoardTopology,
+  ropeLength,
+} from '../src/geometry.js';
 import {
   createRope,
   dragRopeNode,
   settleRope,
+  solveRopeConstraints,
+  computeRopeSlack,
+  canFlipBightOverPeg,
+  flipBightOverPeg,
   hitTestRopes,
   maxSegmentStretchRatio,
   getMidGripRange,
@@ -191,4 +202,160 @@ test('knot tightening & dead-knot penalty: pulling wrong direction cinches ropes
   assert.equal(zenResult.tightened, true);
   assert.equal(zenResult.penaltyMoves, 0, 'tutorial/Zen must NOT apply step penalty');
   assert.equal(zenResult.timePenaltySec, 0);
+});
+
+test('peg penetration regression: straight-through, grazing slide, double-peg pinch, and post-settle NEVER penetrate pegs', () => {
+  const assertNoPenetration = (rope, pegs, label) => {
+    for (let p = 0; p < pegs.length; p++) {
+      const peg = pegs[p];
+      const minAllowed = peg.r + PEG_CLEARANCE - 0.6;
+      for (let i = 0; i < rope.nodes.length; i++) {
+        const nd = dist(rope.nodes[i], peg);
+        assert.ok(nd >= minAllowed, `[${label}] node ${i} penetrated peg ${p}: dist=${nd.toFixed(2)} < ${minAllowed}`);
+      }
+      for (let i = 0; i < rope.nodes.length - 1; i++) {
+        const info = pointToSegment(peg, rope.nodes[i], rope.nodes[i + 1]);
+        assert.ok(info.dist >= minAllowed, `[${label}] seg ${i} penetrated peg ${p}: dist=${info.dist.toFixed(2)} < ${minAllowed}`);
+      }
+    }
+  };
+
+  // Case 1: Straight-through peg center (直穿钉)
+  const rStraight = makeStraightRope(0, { x: 90, segLen: 36 });
+  const pegCenter = [{ x: 180, y: 240, r: 13 }];
+  dragRopeNode(rStraight, 10, 290, 240, pegCenter);
+  assertNoPenetration(rStraight, pegCenter, 'straight-through');
+
+  // Case 2: Grazing slide along peg rim (贴边滑)
+  const rGraze = makeStraightRope(1, { x: 90, segLen: 36 });
+  dragRopeNode(rGraze, 10, 180, 240 - 16, pegCenter);
+  dragRopeNode(rGraze, 10, 250, 240 - 15, pegCenter);
+  assertNoPenetration(rGraze, pegCenter, 'grazing-slide');
+
+  // Case 3: Double-peg pinch (双钉夹)
+  const rPinch = makeStraightRope(2, { x: 80, segLen: 38 });
+  const twinPegs = [
+    { x: 170, y: 215, r: 13 },
+    { x: 170, y: 265, r: 13 },
+  ];
+  dragRopeNode(rPinch, 10, 260, 240, twinPegs);
+  dragRopeNode(rPinch, 10, 210, 240, twinPegs);
+  assertNoPenetration(rPinch, twinPegs, 'double-peg-pinch');
+
+  // Case 4: Post-settle convergence (settle 后)
+  settleRope(rStraight, pegCenter, 12);
+  assertNoPenetration(rStraight, pegCenter, 'post-settle-straight');
+  settleRope(rPinch, twinPegs, 12);
+  assertNoPenetration(rPinch, twinPegs, 'post-settle-pinch');
+});
+
+test('over/under blocking & LIFO order: dragging under-rope across over-rope is BLOCKED; moving over-rope first unlocks it', () => {
+  const rUnder = makeStraightRope(0, { x: 260, z: 0.5, baseZ: 0.5, segLen: 36 });
+  const rOver = makeStraightRope(1, { x: 90, z: 3.5, baseZ: 3.5, segLen: 36 });
+  // Pull rOver (top) across rUnder (bottom) -> 2 crossings with rOver OVER rUnder
+  dragRopeNode(rOver, 10, 310, 240, []);
+  const ropes = [rUnder, rOver];
+  const initCr = findCrossings(ropes);
+  assert.equal(initCr.length, 2);
+  assert.ok(initCr.every((c) => c.overRopeId === 1 && c.underRopeId === 0));
+
+  // Attempt 1 (WRONG order): try dragging rUnder (bottom) leftwards across rOver (top) -> MUST BE BLOCKED!
+  const resBlocked = dragRopeNode(rUnder, 10, 50, 240, [], {
+    ropes,
+    enforceOverUnder: true,
+    applyResistance: true,
+  });
+  assert.equal(resBlocked.blockedByOver, true, 'dragging pinned under-rope across over-rope must be blocked');
+  assert.equal(resBlocked.blockingRopeId, 1, 'blockingRopeId must identify the over-rope');
+  assert.ok(findCrossings(ropes).length >= 2, 'under-rope must NOT pass through over-rope to clear crossings');
+
+  // Attempt 2 (RIGHT LIFO order): drag rOver (top) back left -> UNBLOCKED, clears crossings to 0!
+  const resOver = dragRopeNode(rOver, 10, 50, 240, [], {
+    ropes,
+    enforceOverUnder: true,
+    applyResistance: true,
+  });
+  assert.equal(resOver.blockedByOver, false, 'top over-rope must move freely');
+  assert.equal(findCrossings(ropes).length, 0, 'moving over-rope clears crossings cleanly');
+
+  // Now rUnder is no longer pinned and moves freely!
+  const resFree = dragRopeNode(rUnder, 10, 120, 240, [], {
+    ropes,
+    enforceOverUnder: true,
+    applyResistance: true,
+  });
+  assert.equal(resFree.blockedByOver, false);
+  assert.ok(rUnder.nodes[10].x < 160, 'formerly-under rope moves freely once over-rope clears');
+});
+
+test('fixed-length slack budget & real action flipBightOverPeg (弯环翻越钉顶): respects over-rope lock, slack, and unwraps winding to 0', () => {
+  const peg = { x: 180, y: 240, r: 13 };
+  const pegs = [peg];
+  // Construct rope 0 wrapped around peg (winding !== 0) with ample slack
+  const ctrl = [
+    { x: 76, y: 120 },
+    { x: 180, y: 196 },
+    { x: 235, y: 240 },
+    { x: 180, y: 284 },
+    { x: 76, y: 360 },
+  ];
+  const nodes0 = [];
+  for (let i = 0; i <= 20; i++) {
+    const u = (i / 20) * (ctrl.length - 1);
+    const seg = Math.min(ctrl.length - 2, Math.floor(u));
+    const t = u - seg;
+    nodes0.push({
+      x: ctrl[seg].x + (ctrl[seg + 1].x - ctrl[seg].x) * t,
+      y: ctrl[seg].y + (ctrl[seg + 1].y - ctrl[seg].y) * t,
+      z: 1.0,
+    });
+  }
+  const rWrapped = createRope({ id: 0, colorIndex: 0, nodes: nodes0, segLen: 36, baseZ: 1.0 });
+  solveRopeConstraints(rWrapped, pegs, 12, -1, null);
+  assert.equal(Math.abs(computePegWinding(rWrapped, peg)), 1);
+  assert.ok(ropeLength(rWrapped.nodes) <= rWrapped.restLength * 1.02, 'rope respects fixed restLength');
+
+  // Place Rope 1 OVER Rope 0 right near the peg wrap
+  const rOver = makeStraightRope(1, { x: 280, z: 4.0, baseZ: 4.0, segLen: 38 });
+  dragRopeNode(rOver, 10, 140, 240, pegs);
+  const ropes = [rWrapped, rOver];
+
+  // Step 1: Trying to flip rWrapped while pinned UNDER rOver -> BLOCKED (pinned_under)!
+  const blockedCheck = canFlipBightOverPeg(ropes, 0, 0, pegs);
+  assert.equal(blockedCheck.ok, false);
+  assert.equal(blockedCheck.reason, 'pinned_under');
+  assert.equal(blockedCheck.blockingRopeId, 1);
+
+  // Step 2: Move rOver away (LIFO!) -> now rWrapped is unpinned!
+  dragRopeNode(rOver, 10, 310, 240, pegs, { ropes, enforceOverUnder: true });
+  assert.equal(findCrossings(ropes).length, 0);
+
+  // Verify board is STILL NOT untangled (0 crossings, yet peg wrap remains!)
+  const midTopo = evaluateBoardTopology(ropes, pegs);
+  assert.equal(midTopo.crossingCount, 0);
+  assert.equal(midTopo.pegWrapCount, 1);
+  assert.equal(midTopo.isUntangled, false);
+
+  // Step 3: If rope is artificially friction-locked with zero slack, flip is blocked (insufficient_slack)
+  const savedRest = rWrapped.restLength;
+  rWrapped.restLength = ropeLength(rWrapped.nodes) + 1;
+  rWrapped.cinchTension = 0.9;
+  const tautCheck = canFlipBightOverPeg(ropes, 0, 0, pegs);
+  assert.equal(tautCheck.ok, false);
+  assert.equal(tautCheck.reason, 'insufficient_slack');
+  rWrapped.restLength = savedRest;
+  rWrapped.cinchTension = 0;
+
+  // Step 4: Flip slack bight over peg top cap -> unwraps winding to 0, keeps endpoints fixed, board untangled!
+  const startPin = { ...rWrapped.pinStart };
+  const endPin = { ...rWrapped.pinEnd };
+  const flipRes = flipBightOverPeg(ropes, 0, 0, pegs);
+  assert.equal(flipRes.ok, true);
+  assert.equal(flipRes.newWinding, 0);
+  assert.ok(dist(rWrapped.nodes[0], startPin) < 1e-9);
+  assert.ok(dist(rWrapped.nodes[20], endPin) < 1e-9);
+
+  const endTopo = evaluateBoardTopology(ropes, pegs);
+  assert.equal(endTopo.pegWrapCount, 0);
+  assert.equal(endTopo.isUntangled, true);
 });

@@ -141,10 +141,12 @@ export class BoardRenderer {
     this.confetti = [];
     this.floatingTexts = [];
     this.cinchPulses = [];
+    this.blockSparks = [];
     this.shakeTimeMs = 0;
     this.shakeIntensity = 0;
     this.winAnimTime = 0;
     this.lastOverPassCount = 0;
+    this.lastSelfOverPassCount = 0;
   }
 
   resize(cssWidth, cssHeight, dpr = window.devicePixelRatio || 1) {
@@ -295,11 +297,29 @@ export class BoardRenderer {
     }
   }
 
+  triggerBlockSpark(x, y) {
+    if (typeof x !== 'number' || typeof y !== 'number') return;
+    // Throttle overlapping sparks at same contact point
+    if (this.blockSparks.length > 0) {
+      const last = this.blockSparks[this.blockSparks.length - 1];
+      if (last.life > 0.72 && Math.hypot(last.x - x, last.y - y) < 16) return;
+    }
+    this.blockSparks.push({ x, y, life: 1.0 });
+    this.shakeTimeMs = Math.max(this.shakeTimeMs, 90);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 1.5);
+  }
+
+  triggerPegFlipEffect(x, y, color = '#2CA58D') {
+    this.cinchPulses.push({ x, y, life: 1.0, severe: false, isFlip: true, color });
+    this.spawnUncrossSparkles(x, y, color, 12);
+  }
+
   clearEffects() {
     this.particles = [];
     this.confetti = [];
     this.floatingTexts = [];
     this.cinchPulses = [];
+    this.blockSparks = [];
     this.shakeTimeMs = 0;
     this.winAnimTime = 0;
   }
@@ -329,6 +349,12 @@ export class BoardRenderer {
       if (cp.life <= 0) this.cinchPulses.splice(i, 1);
     }
 
+    for (let i = this.blockSparks.length - 1; i >= 0; i--) {
+      const bs = this.blockSparks[i];
+      bs.life -= 0.055 * factor;
+      if (bs.life <= 0) this.blockSparks.splice(i, 1);
+    }
+
     for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
       const ft = this.floatingTexts[i];
       ft.y += ft.vy * factor;
@@ -350,7 +376,7 @@ export class BoardRenderer {
     }
   }
 
-  drawPeg(ctx, peg, theme, palette, highlightPulse = 0) {
+  drawPeg(ctx, peg, theme, palette, highlightPulse = 0, wrapInfo = null, nowSec = 0) {
     const { x, y, r } = peg;
     ctx.save();
     ctx.translate(x, y);
@@ -360,6 +386,26 @@ export class BoardRenderer {
       ctx.strokeStyle = `rgba(232, 155, 45, ${0.65 - highlightPulse * 0.45})`;
       ctx.lineWidth = 2.6;
       ctx.stroke();
+    }
+    if (wrapInfo && wrapInfo.hasWrap) {
+      const pulse = 0.5 + 0.5 * Math.sin(nowSec * 4.8);
+      if (wrapInfo.canFlip) {
+        // Ready-to-flip glowing mint lift ring on the peg cap!
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 6 + pulse * 4.5, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(44, 165, 141, ${0.78 - pulse * 0.32})`;
+        ctx.lineWidth = 2.6;
+        ctx.stroke();
+      } else {
+        // Wrapped but currently locked under another rope or taut
+        ctx.beginPath();
+        ctx.arc(0, 0, r + 5.5, 0, Math.PI * 2);
+        ctx.setLineDash([4, 3]);
+        ctx.strokeStyle = wrapInfo.ropeColor ? rgbaHex(wrapInfo.ropeColor, 0.78) : 'rgba(232, 155, 45, 0.75)';
+        ctx.lineWidth = 2.1;
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
     }
     this.drawPinShadow(ctx, r, palette.isDark);
     disc(ctx, 0, 1.8, r, '#A16B48');
@@ -379,6 +425,20 @@ export class BoardRenderer {
         ctx.lineWidth = 2.2;
         ctx.stroke();
       }
+      ctx.rotate(-0.65);
+    }
+    // Crisp upward flip chevron on peg top cap when a wrapped bight is ready to flip over!
+    if (wrapInfo && wrapInfo.hasWrap && wrapInfo.canFlip) {
+      disc(ctx, 0, -1, r * 0.56, 'rgba(44, 165, 141, 0.92)');
+      ctx.beginPath();
+      ctx.moveTo(-3.4, 0.8);
+      ctx.lineTo(0, -3.2);
+      ctx.lineTo(3.4, 0.8);
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2.0;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
     }
     ctx.restore();
   }
@@ -791,6 +851,8 @@ export class BoardRenderer {
       ropes,
       pegs,
       crossings,
+      selfCrossings = [],
+      pegWrapStatus = null,
       theme,
       palette,
       activeDrag,
@@ -826,10 +888,11 @@ export class BoardRenderer {
       ctx.restore();
     }
 
-    // 1. Draw obstacle pegs
+    // 1. Draw obstacle pegs (with 3D top cap & flip-ready wrap halo)
     const pegPulse = highlightPegs ? (nowSec * 1.3) % 1 : 0;
     for (let i = 0; i < pegs.length; i++) {
-      this.drawPeg(ctx, pegs[i], theme, palette, pegPulse);
+      const wrapInfo = pegWrapStatus && pegWrapStatus[i] ? pegWrapStatus[i] : null;
+      this.drawPeg(ctx, pegs[i], theme, palette, pegPulse, wrapInfo, nowSec);
     }
 
     // 2. Base pass: draw full ropes ordered by mean elevation z
@@ -848,10 +911,15 @@ export class BoardRenderer {
       this.drawRope(ctx, layer, palette, dragging, highlighted, nowSec, winGlow);
     }
 
-    // 3. Paint the local bridges in elevation order.
+    // 3. Paint the local bridges in elevation order (inter-rope crossings + same-rope self-loops).
     const overPassPlan = buildOverPassPlan(ropes, crossings, activeIdx);
     this.lastOverPassCount = overPassPlan.length;
-    for (const patch of overPassPlan) {
+    const selfOverPlan = selfCrossings.length > 0 ? buildOverPassPlan(ropes, selfCrossings, activeIdx) : [];
+    this.lastSelfOverPassCount = selfOverPlan.length;
+    const combinedPlan = selfOverPlan.length > 0
+      ? [...overPassPlan, ...selfOverPlan].sort((a, b) => a.drawOrderRank - b.drawOrderRank)
+      : overPassPlan;
+    for (const patch of combinedPlan) {
       this.drawCrossingOverBridge(ctx, patch, layers[patch.overRopeIndex], palette.isDark);
     }
 
@@ -873,17 +941,32 @@ export class BoardRenderer {
 
     // 5. Crossing marker rings are intentionally disabled on ALL levels (no answer-spoiling circles!)
 
-    // 6. Cinch / Dead-Knot stress pulse rings
+    // 6. Cinch / Dead-Knot stress pulse rings + peg flip rings
     for (let i = 0; i < this.cinchPulses.length; i++) {
       const cp = this.cinchPulses[i];
-      const rad = 14 + (1 - cp.life) * (cp.severe ? 34 : 22);
+      const rad = 14 + (1 - cp.life) * (cp.severe ? 34 : 24);
       ctx.save();
       ctx.beginPath();
       ctx.arc(cp.x, cp.y, rad, 0, Math.PI * 2);
-      ctx.strokeStyle = cp.severe
-        ? `rgba(232, 65, 65, ${cp.life * 0.85})`
-        : `rgba(232, 155, 45, ${cp.life * 0.72})`;
-      ctx.lineWidth = cp.severe ? 3.2 : 2.2;
+      ctx.strokeStyle = cp.isFlip
+        ? `rgba(44, 165, 141, ${cp.life * 0.88})`
+        : cp.severe
+          ? `rgba(232, 65, 65, ${cp.life * 0.85})`
+          : `rgba(232, 155, 45, ${cp.life * 0.72})`;
+      ctx.lineWidth = cp.severe ? 3.2 : 2.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 6b. Over/under blocked contact sparks
+    for (let i = 0; i < this.blockSparks.length; i++) {
+      const bs = this.blockSparks[i];
+      const rad = 7 + (1 - bs.life) * 16;
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(bs.x, bs.y, rad, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(232, 93, 90, ${bs.life * 0.9})`;
+      ctx.lineWidth = 2.4;
       ctx.stroke();
       ctx.restore();
     }

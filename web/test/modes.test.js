@@ -155,23 +155,29 @@ test('Boss mode rules: multi-phase HP transitions (50% -> Phase 2, 20% -> Phase 
   const bossLv = generateBossLevel(1);
   const sess = createModeSession('boss', bossLv);
   assert.equal(sess.bossPhase, 1);
-  assert.equal(sess.bossMaxHp, bossLv.initialCrossings);
+  assert.equal(sess.bossMaxHp, bossLv.initialLocks || bossLv.initialCrossings);
 
-  // Drop crossings below 50% -> Phase 2
-  const half = Math.floor(bossLv.initialCrossings * 0.45);
+  // Drop remaining locks below 50% -> Phase 2
+  const half = Math.floor(sess.bossMaxHp * 0.45);
   const o1 = applyMoveResult(sess, {
-    crossingsBefore: bossLv.initialCrossings,
+    crossingsBefore: sess.bossMaxHp,
     crossingsAfter: half,
+    locksBefore: sess.bossMaxHp,
+    locksAfter: half,
+    isUntangled: false,
     tightening: { tightened: false, deadKnot: false, penaltyMoves: 0, timePenaltySec: 0, tension: 0.5, knotState: 'tangled' },
   });
   assert.equal(o1.bossPhaseChanged, true);
   assert.equal(sess.bossPhase, 2);
 
-  // Drop crossings below 20% -> Phase 3
-  const low = Math.max(1, Math.floor(bossLv.initialCrossings * 0.15));
+  // Drop remaining locks below 20% -> Phase 3
+  const low = Math.max(1, Math.floor(sess.bossMaxHp * 0.15));
   const o2 = applyMoveResult(sess, {
     crossingsBefore: half,
     crossingsAfter: low,
+    locksBefore: half,
+    locksAfter: low,
+    isUntangled: false,
     tightening: { tightened: false, deadKnot: false, penaltyMoves: 0, timePenaltySec: 0, tension: 0.2, knotState: 'loose' },
   });
   assert.equal(o2.bossPhaseChanged, true);
@@ -181,6 +187,21 @@ test('Boss mode rules: multi-phase HP transitions (50% -> Phase 2, 20% -> Phase 
   const clear = evaluateModeClear(sess, 25000);
   assert.equal(clear.bossId, 1);
   assert.equal(clear.earnedStars, 3);
+});
+
+test('Topological win guard: 0 crossings with active peg wrap (isUntangled=false) does NOT clear level', () => {
+  const l7 = generateLevel(7);
+  const sess = createModeSession('classic', l7);
+  const out = applyMoveResult(sess, {
+    crossingsBefore: 2,
+    crossingsAfter: 0,
+    locksBefore: 3,
+    locksAfter: 1,
+    isUntangled: false,
+    tightening: { tightened: false, deadKnot: false, penaltyMoves: 0, timePenaltySec: 0, tension: 0.1, knotState: 'loose' },
+  });
+  assert.equal(out.cleared, false, '0 crossings with remaining peg wrap MUST NOT clear level');
+  assert.equal(sess.status, 'playing');
 });
 
 test('Zen mode rules: strictly zero step penalty and zero failure even on many moves/tightenings', () => {

@@ -237,6 +237,24 @@ button {
   color: var(--mint);
 }
 
+.stat-wraps {
+  border-color: rgba(44, 165, 141, 0.42);
+  background: rgba(131, 214, 188, 0.16);
+}
+
+.stat-wraps .stat-value {
+  color: #1F836F;
+}
+
+.stat-self {
+  border-color: rgba(139, 92, 246, 0.38);
+  background: rgba(189, 167, 234, 0.16);
+}
+
+.stat-self .stat-value {
+  color: #6B47B8;
+}
+
 .stat-pill.warn {
   border-color: var(--amber);
   background: rgba(232, 155, 45, 0.14);

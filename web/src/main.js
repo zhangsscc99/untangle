@@ -14,12 +14,15 @@ import {
   REWARD_GATE_MODES,
 } from './constants.js';
 import { formatLocalDateKey } from './rng.js';
-import { findCrossings } from './geometry.js';
+import { findCrossings, evaluateBoardTopology } from './geometry.js';
 import {
   cloneRopes,
   dragRopeNode,
   settleRope,
   hitTestRopes,
+  hitTestPegCaps,
+  canFlipBightOverPeg,
+  flipBightOverPeg,
   isNodeGrabbable,
   evaluateMoveTightening,
 } from './physics.js';
@@ -86,6 +89,10 @@ const dom = {
   modeRibbon: $('mode-ribbon'),
   statCrossingsPill: $('stat-crossings-pill'),
   crossingCount: $('crossing-count'),
+  statWrapsPill: $('stat-wraps-pill'),
+  wrapsCount: $('wraps-count'),
+  statSelfPill: $('stat-self-pill'),
+  selfCount: $('self-count'),
   statMovesPill: $('stat-moves-pill'),
   movesLabel: $('moves-label'),
   movesCount: $('moves-count'),
@@ -184,6 +191,10 @@ const state = {
   level: null,
   ropes: [],
   crossings: [],
+  topology: null,
+  lastBlockedByOver: false,
+  lastBlockToastMs: 0,
+  bootLoadMs: 0,
   startTimeMs: 0,
   activeDrag: null,
   hasInteracted: false,
@@ -261,15 +272,24 @@ function updateModeRibbonUI() {
 }
 
 function updateNearWinBanner() {
+  const topo = state.topology;
   const c = state.crossings.length;
+  const wraps = topo ? topo.pegWrapCount : 0;
+  const selfs = topo ? topo.selfLoopCount : 0;
   const initC = state.level ? state.level.initialCrossings : 0;
   const status = state.session ? state.session.status : 'playing';
-  if (status !== 'playing' || c === 0) {
+  if (status !== 'playing' || (topo ? topo.isUntangled : c === 0)) {
     dom.nearWinBanner.classList.add('hidden');
     return;
   }
-  if (c === 1) {
-    dom.nearWinBanner.textContent = '🔥 只差最后 1 处交叉！';
+  if (c === 0 && wraps > 0) {
+    dom.nearWinBanner.textContent = `🔩 交叉已清！点击发光钉顶翻出 ${wraps} 处绕钉`;
+    dom.nearWinBanner.classList.remove('hidden');
+  } else if (c === 0 && selfs > 0) {
+    dom.nearWinBanner.textContent = `🪢 交叉已清！抽散 ${selfs} 处自环即可过关`;
+    dom.nearWinBanner.classList.remove('hidden');
+  } else if (c === 1) {
+    dom.nearWinBanner.textContent = wraps > 0 ? '🔥 还差 1 处交叉与绕钉！' : '🔥 只差最后 1 处交叉！';
     dom.nearWinBanner.classList.remove('hidden');
   } else if (c === 2 && state.hasInteracted) {
     dom.nearWinBanner.textContent = '✨ 还差 2 处交叉！';
@@ -324,7 +344,8 @@ function updateHintButtonUI(nowMs = performance.now()) {
 function updateBossBarUI() {
   if (state.modeId !== 'boss' || !state.session || !state.level) return;
   const sess = state.session;
-  const pct = Math.max(0, Math.min(100, (state.crossings.length / Math.max(1, sess.bossMaxHp)) * 100));
+  const remainingLocks = state.topology ? state.topology.totalLocks : state.crossings.length;
+  const pct = Math.max(0, Math.min(100, (remainingLocks / Math.max(1, sess.bossMaxHp)) * 100));
   dom.bossBarTitle.textContent = `👑 Boss ${state.bossId} · ${state.level.name}`;
   const phaseNames = { 1: '阶段 I · 盘结', 2: '阶段 II · 松动', 3: '阶段 III · 破核' };
   dom.bossPhaseTag.textContent = phaseNames[sess.bossPhase] || '阶段 I';
@@ -335,6 +356,9 @@ function updateStatusHUD(nowMs = performance.now()) {
   const lv = state.level;
   const sess = state.session;
   if (!lv || !sess) return;
+  const topo = state.topology;
+  const wraps = topo ? topo.pegWrapCount : 0;
+  const selfs = topo ? topo.selfLoopCount : 0;
 
   dom.app.dataset.state = sess.status;
   dom.app.dataset.mode = state.modeId;
@@ -342,6 +366,9 @@ function updateStatusHUD(nowMs = performance.now()) {
     ? String(lv.id)
     : `${state.modeId}:${lv.bossId || lv.parStageId || lv.rushStage || lv.zenStage || lv.dailyDate || 1}`;
   dom.app.dataset.crossings = String(state.crossings.length);
+  dom.app.dataset.pegWraps = String(wraps);
+  dom.app.dataset.selfLoops = String(selfs);
+  dom.app.dataset.knotType = lv.knotType || 'alternating_braid';
   dom.app.dataset.knotState = sess.knotState;
   const locked = isBoardLocked();
   dom.app.dataset.boardLocked = String(locked);
@@ -349,7 +376,7 @@ function updateStatusHUD(nowMs = performance.now()) {
 
   if (state.modeId === 'classic') {
     dom.levelBadge.textContent = `第 ${lv.id} 关`;
-    dom.levelName.textContent = lv.name;
+    dom.levelName.textContent = lv.knotTypeBadge ? `${lv.name} · ${lv.knotTypeBadge}` : lv.name;
   } else if (state.modeId === 'par_challenge') {
     dom.levelBadge.textContent = `限步 #${lv.parStageId}`;
     dom.levelName.textContent = `${lv.name} (Par ${lv.parMoves})`;
@@ -369,6 +396,15 @@ function updateStatusHUD(nowMs = performance.now()) {
 
   dom.crossingCount.textContent = String(state.crossings.length);
   dom.statCrossingsPill.classList.toggle('clear', state.crossings.length === 0);
+
+  if (dom.statWrapsPill && dom.wrapsCount) {
+    dom.wrapsCount.textContent = String(wraps);
+    dom.statWrapsPill.classList.toggle('hidden', wraps === 0);
+  }
+  if (dom.statSelfPill && dom.selfCount) {
+    dom.selfCount.textContent = String(selfs);
+    dom.statSelfPill.classList.toggle('hidden', selfs === 0);
+  }
 
   if (sess.moveLimit !== null) {
     const left = Math.max(0, sess.moveLimit - sess.moves);
@@ -496,6 +532,30 @@ function getActiveGuideMove(nowMs) {
   return null;
 }
 
+function buildPegWrapRenderStatus(palette) {
+  const lv = state.level;
+  const topo = state.topology;
+  if (!lv || !lv.pegs || lv.pegs.length === 0 || !topo || topo.pegWraps.length === 0) return null;
+  const status = new Array(lv.pegs.length).fill(null);
+  for (let i = 0; i < topo.pegWraps.length; i++) {
+    const w = topo.pegWraps[i];
+    const check = canFlipBightOverPeg(state.ropes, w.ropeId, w.pegIndex, lv.pegs);
+    const rope = state.ropes.find((r) => r.id === w.ropeId);
+    const ropeColor = rope ? palette.colors[rope.colorIndex % palette.colors.length] : '#E89B2D';
+    const prev = status[w.pegIndex];
+    if (!prev || (!prev.canFlip && check.ok)) {
+      status[w.pegIndex] = {
+        hasWrap: true,
+        canFlip: check.ok,
+        reason: check.ok ? null : check.reason,
+        ropeId: w.ropeId,
+        ropeColor,
+      };
+    }
+  }
+  return status;
+}
+
 function renderNow(nowMs = performance.now()) {
   if (!state.level || !state.session) return;
   const palette = getCurrentPalette();
@@ -505,6 +565,8 @@ function renderNow(nowMs = performance.now()) {
     ropes: state.ropes,
     pegs: lv.pegs,
     crossings: state.crossings,
+    selfCrossings: state.topology ? state.topology.selfCrossings : [],
+    pegWrapStatus: buildPegWrapRenderStatus(palette),
     theme: save.theme,
     palette,
     activeDrag: state.activeDrag,
@@ -521,7 +583,9 @@ function loadLevelInMode(modeId, levelObj, sessionOptions = {}, { syncUrl = fals
   state.modeId = modeId;
   state.level = levelObj;
   state.ropes = cloneRopes(levelObj.initialRopes);
-  state.crossings = findCrossings(state.ropes);
+  state.topology = evaluateBoardTopology(state.ropes, levelObj.pegs);
+  state.crossings = state.topology.crossings;
+  state.lastBlockedByOver = false;
   state.session = createModeSession(modeId, levelObj, sessionOptions);
   state.startTimeMs = performance.now();
   state.activeDrag = null;
@@ -984,6 +1048,26 @@ function triggerHint() {
     return;
   }
 
+  // If crossings are cleared but peg wraps remain, pulse the ready-to-flip peg cap!
+  if (state.crossings.length === 0 && state.topology && state.topology.pegWraps.length > 0) {
+    const readyWrap = state.topology.pegWraps.find(
+      (w) => canFlipBightOverPeg(state.ropes, w.ropeId, w.pegIndex, lv.pegs).ok
+    ) || state.topology.pegWraps[0];
+    const spent = consumeHint(sess, nowMs);
+    if (!spent.ok) return;
+    state.hintMove = {
+      kind: 'hint_pulse',
+      ropeId: readyWrap.ropeId,
+      nodeIdx: 10,
+      from: { x: readyWrap.peg.x, y: readyWrap.peg.y },
+      waypoints: [{ x: readyWrap.peg.x, y: readyWrap.peg.y }],
+    };
+    state.hintUntilMs = nowMs + HINT_CONFIG.durationMs;
+    showBoardToast('💡 点击发光钉顶，把松弛弯环翻出脱环！', 2400);
+    updateStatusHUD(nowMs);
+    return;
+  }
+
   // Pick a top-layer (over) crossing draggable rope to guide loosening first!
   let targetRopeId = -1;
   let targetNodeIdx = 10;
@@ -1001,13 +1085,18 @@ function triggerHint() {
         break;
       }
     }
+  } else if (state.topology && state.topology.selfCrossings.length > 0) {
+    const sc = state.topology.selfCrossings[0];
+    targetRopeId = sc.ropeId;
+    targetNodeIdx = Math.max(2, Math.min(18, sc.overSeg));
+    targetDest = lv.solvedRopes[sc.ropeId].nodes[targetNodeIdx];
   }
 
   if (targetRopeId === -1 && lv.solutionMoves.length > 0) {
     const mv = lv.solutionMoves[0];
     targetRopeId = mv.ropeId;
-    targetNodeIdx = mv.nodeIdx;
-    targetDest = mv.waypoints[mv.waypoints.length - 1];
+    targetNodeIdx = typeof mv.nodeIdx === 'number' ? mv.nodeIdx : 10;
+    targetDest = mv.waypoints && mv.waypoints.length > 0 ? mv.waypoints[mv.waypoints.length - 1] : null;
   }
 
   const rope = state.ropes.find((r) => r.id === targetRopeId);
@@ -1034,12 +1123,70 @@ function triggerHint() {
   updateStatusHUD(nowMs);
 }
 
-// Pointer / Touch Drag Handling
+// Pointer / Touch Drag & Peg-Cap Flip Handling
 function onPointerDown(e) {
   if (!state.session || state.session.status !== 'playing' || !state.level || isBoardLocked()) return;
   if (e.button !== undefined && e.button !== 0) return;
 
   const pt = renderer.screenToBoard(e.clientX, e.clientY);
+
+  // 1) Check if player tapped/clicked a peg top cap that has a wrapped rope (Real Action: Bight Flip Over Peg Cap!)
+  const capHit = hitTestPegCaps(state.ropes, state.level.pegs, pt.x, pt.y);
+  if (capHit) {
+    e.preventDefault();
+    state.hasInteracted = true;
+    state.hintMove = null;
+    updateMechanicTip();
+
+    if (!capHit.canFlip) {
+      sound.playBlocked();
+      renderer.triggerBlockSpark(capHit.peg.x, capHit.peg.y);
+      const msg = capHit.reason === 'pinned_under'
+        ? '被上层线压住！先移开上层线，再点钉顶翻环'
+        : '绳子拉得太紧！先送一点松量再翻过钉顶';
+      showBoardToast(msg, 2000);
+      return;
+    }
+
+    const beforeCrossings = state.crossings.length;
+    const beforeLocks = state.topology ? state.topology.totalLocks : beforeCrossings;
+    const flipRes = flipBightOverPeg(state.ropes, capHit.ropeId, capHit.pegIndex, state.level.pegs);
+    if (flipRes.ok) {
+      state.topology = evaluateBoardTopology(state.ropes, state.level.pegs);
+      state.crossings = state.topology.crossings;
+      const palette = getCurrentPalette();
+      const rope = state.ropes.find((r) => r.id === capHit.ropeId);
+      const color = rope ? palette.colors[rope.colorIndex % palette.colors.length] : '#2CA58D';
+      renderer.triggerPegFlipEffect(capHit.peg.x, capHit.peg.y, color);
+      renderer.spawnFloatingText(capHit.peg.x, capHit.peg.y - 16, '↑ 翻钉脱环!', '#2CA58D');
+      sound.playUncross(state.topology.totalLocks, Math.max(1, state.session.combo + 1));
+
+      const outcome = applyMoveResult(state.session, {
+        crossingsBefore: beforeCrossings,
+        crossingsAfter: state.crossings.length,
+        locksBefore: beforeLocks,
+        locksAfter: state.topology.totalLocks,
+        isUntangled: state.topology.isUntangled,
+        tightening: {
+          tightened: false,
+          deadKnot: false,
+          penaltyMoves: 0,
+          timePenaltySec: 0,
+          tension: state.session.tension,
+          knotState: state.topology.isUntangled ? 'clear' : 'loose',
+        },
+      });
+      updateStatusHUD();
+      renderNow();
+      if (outcome.cleared) {
+        handleWin();
+      } else if (outcome.failed) {
+        handleModeFailure(outcome.failReason);
+      }
+      return;
+    }
+  }
+
   const hit = hitTestRopes(state.ropes, pt.x, pt.y);
   if (!hit) return;
 
@@ -1066,6 +1213,7 @@ function onPointerDown(e) {
     }
   }
 
+  state.lastBlockedByOver = false;
   state.activeDrag = {
     pointerId: e.pointerId,
     ropeIndex: hit.ropeIndex,
@@ -1073,6 +1221,7 @@ function onPointerDown(e) {
     startX: pt.x,
     startY: pt.y,
     startCrossings: state.crossings.slice(),
+    startLocks: state.topology ? state.topology.totalLocks : state.crossings.length,
     moved: false,
   };
   dom.canvas.classList.add('dragging');
@@ -1095,10 +1244,27 @@ function onPointerMove(e) {
 
   const rope = state.ropes[drag.ropeIndex];
   const prevCrossings = state.crossings;
-  dragRopeNode(rope, drag.nodeIndex, pt.x, pt.y, state.level.pegs, {
-    crossings: prevCrossings,
+  const dragRes = dragRopeNode(rope, drag.nodeIndex, pt.x, pt.y, state.level.pegs, {
+    ropes: state.ropes,
+    crossings: drag.startCrossings,
     applyResistance: !state.session.isTutorial,
+    enforceOverUnder: true,
+    applyTensionFriction: true,
   });
+
+  if (dragRes && dragRes.blockedByOver) {
+    state.lastBlockedByOver = true;
+    if (dragRes.blockPoint) {
+      renderer.triggerBlockSpark(dragRes.blockPoint.x, dragRes.blockPoint.y);
+    }
+    const nowMs = performance.now();
+    if (nowMs - state.lastBlockToastMs > 950) {
+      state.lastBlockToastMs = nowMs;
+      sound.playBlocked();
+      showBoardToast('被上层线压住！先移开压在上面的线', 1600);
+    }
+  }
+
   const nextCrossings = findCrossings(state.ropes);
 
   if (nextCrossings.length < prevCrossings.length) {
@@ -1137,7 +1303,7 @@ function onPointerUp(e) {
 
   if (!sess || sess.status !== 'playing') return;
 
-  // Gentle post-release convergence (zero spring-back!)
+  // Gentle post-release convergence (zero spring-back, zero peg penetration!)
   settleRope(rope, state.level.pegs, 4);
   const rawAfter = findCrossings(state.ropes);
 
@@ -1152,10 +1318,14 @@ function onPointerUp(e) {
       wasDeadKnot: sess.wasDeadKnot,
     });
 
-    state.crossings = tightening.finalCrossings;
+    state.topology = evaluateBoardTopology(state.ropes, state.level.pegs);
+    state.crossings = state.topology.crossings;
     const outcome = applyMoveResult(sess, {
       crossingsBefore: drag.startCrossings.length,
       crossingsAfter: state.crossings.length,
+      locksBefore: drag.startLocks,
+      locksAfter: state.topology.totalLocks,
+      isUntangled: state.topology.isUntangled,
       tightening,
     });
 
@@ -1201,7 +1371,8 @@ function onPointerUp(e) {
       handleModeFailure(outcome.failReason);
     }
   } else {
-    state.crossings = rawAfter;
+    state.topology = evaluateBoardTopology(state.ropes, state.level.pegs);
+    state.crossings = state.topology.crossings;
     updateStatusHUD();
     renderNow();
   }
@@ -1611,6 +1782,15 @@ window.__UNTANGLE__ = {
     status: state.session ? state.session.status : 'playing',
     failReason: state.session ? state.session.failReason : null,
     crossings: state.crossings.length,
+    pegWraps: state.topology ? state.topology.pegWrapCount : 0,
+    selfLoops: state.topology ? state.topology.selfLoopCount : 0,
+    totalLocks: state.topology ? state.topology.totalLocks : state.crossings.length,
+    isUntangled: state.topology ? state.topology.isUntangled : state.crossings.length === 0,
+    knotType: state.level ? state.level.knotType : null,
+    knotTypeName: state.level ? state.level.knotTypeName : null,
+    lastBlockedByOver: state.lastBlockedByOver,
+    bootLoadMs: state.bootLoadMs,
+    pegs: state.level ? state.level.pegs.map((p) => ({ x: p.x, y: p.y, r: p.r })) : [],
     moves: state.session ? state.session.moves : 0,
     moveLimit: state.session ? state.session.moveLimit : null,
     par: state.level ? (state.level.par ?? state.level.moveLimit ?? null) : null,
@@ -1667,6 +1847,7 @@ window.__UNTANGLE__ = {
 
 // Boot Sequence (supports ?level=N, ?mode=..., ?stage=N, ?time=N, ?rewardGate=off|placeholder, ?gateSec=N)
 function init() {
+  const bootStart = performance.now();
   const params = new URLSearchParams(window.location.search);
   const modeParam = params.get('mode');
   const levelParam = params.get('level');
@@ -1719,6 +1900,8 @@ function init() {
     startCampaignLevel(save.currentLevel);
   }
 
+  state.bootLoadMs = Number((performance.now() - bootStart).toFixed(2));
+  state.bootLoadMs = Number((performance.now() - bootStart).toFixed(2));
   requestAnimationFrame(tick);
 }
 

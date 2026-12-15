@@ -101,7 +101,7 @@ export function createModeSession(modeId, level, options = {}) {
     hadDeadKnot: false,
     knotState: 'loose',
     tension: level && level.knotSummary ? level.knotSummary.tension : 0,
-    bossMaxHp: level ? Math.max(1, level.initialCrossings || 1) : 1,
+    bossMaxHp: level ? Math.max(1, level.initialLocks || level.initialCrossings || 1) : 1,
     bossPhase: 1,
     status: 'playing', // 'playing' | 'won' | 'failed'
     failReason: null, // 'out_of_moves' | 'timeout'
@@ -206,8 +206,17 @@ export function reviveSession(session) {
   };
 }
 
-export function applyMoveResult(session, { crossingsBefore, crossingsAfter, tightening }) {
-  const uncrossed = Math.max(0, crossingsBefore - crossingsAfter);
+export function applyMoveResult(session, {
+  crossingsBefore,
+  crossingsAfter,
+  tightening,
+  isUntangled,
+  locksBefore,
+  locksAfter,
+}) {
+  const effectiveBefore = locksBefore !== undefined ? locksBefore : crossingsBefore;
+  const effectiveAfter = locksAfter !== undefined ? locksAfter : crossingsAfter;
+  const uncrossed = Math.max(0, effectiveBefore - effectiveAfter);
   const penaltyMoves = session.penaltyEnabled ? (tightening.penaltyMoves || 0) : 0;
   const moveCost = 1 + penaltyMoves;
 
@@ -244,10 +253,10 @@ export function applyMoveResult(session, { crossingsBefore, crossingsAfter, tigh
     }
   }
 
-  // Boss phase transitions (Phase 1 -> 2 at <=50% crossings, Phase 2 -> 3 at <=20%)
+  // Boss phase transitions (Phase 1 -> 2 at <=50% remaining locks, Phase 2 -> 3 at <=20%)
   let bossPhaseChanged = false;
-  if (session.modeId === 'boss' && crossingsAfter > 0) {
-    const ratio = crossingsAfter / Math.max(1, session.bossMaxHp);
+  if (session.modeId === 'boss' && effectiveAfter > 0) {
+    const ratio = effectiveAfter / Math.max(1, session.bossMaxHp);
     const nextPhase = ratio <= 0.2 ? 3 : ratio <= 0.5 ? 2 : 1;
     if (nextPhase > session.bossPhase) {
       session.bossPhase = nextPhase;
@@ -259,7 +268,8 @@ export function applyMoveResult(session, { crossingsBefore, crossingsAfter, tigh
   let failed = false;
   let failReason = null;
 
-  if (crossingsAfter === 0) {
+  const boardCleared = typeof isUntangled === 'boolean' ? isUntangled : (crossingsAfter === 0);
+  if (boardCleared) {
     cleared = true;
     session.status = 'won';
   } else if (session.timeLimitSec !== null && session.timeRemainingSec !== null && session.timeRemainingSec <= 0) {

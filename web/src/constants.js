@@ -14,16 +14,80 @@ export const PEG_DEFAULT_RADIUS = 13;
 export const PEG_CLEARANCE = 5.5;
 
 export const PHYSICS = {
-  dragIterations: 12,
-  settleIterations: 4,
+  dragIterations: 14,
+  settleIterations: 6,
   settleFrames: 8,
-  maxSubstepDist: 6,
-  smoothingFactor: 0.06,
-  maxStretchRatio: 0.98,
+  maxSubstepDist: 5,
+  pegSubstepDist: 3.2,
+  smoothingFactor: 0.05,
+  maxStretchRatio: 0.985,
   midGripMinRatio: 0.30,
   midGripMaxRatio: 0.70,
-  pinResistancePerLayer: 0.09,
-  minPinMobility: 0.62,
+  pinResistancePerLayer: 0.14,
+  minPinMobility: 0.45,
+  ropeBarrierClearance: 6.5,
+  underPinWindowSegs: 2,
+  flipSlackMin: 6,
+  tautThreshold: 0.94,
+  cinchLockThreshold: 0.72,
+  pegCapHitRadius: 22,
+};
+
+export const KNOT_TYPES = {
+  simple_over: {
+    id: 'simple_over',
+    name: '单压结',
+    badge: '单压结',
+    desc: '双线简单压叠，移开上层线即可解开',
+  },
+  alternating_braid: {
+    id: 'alternating_braid',
+    name: '上下交替辫',
+    badge: '交替辫',
+    desc: '多绳一上一下交替编织，需按后进先出顺序逐层松解',
+  },
+  layered_stack: {
+    id: 'layered_stack',
+    name: '多层压叠结',
+    badge: '压叠结',
+    desc: '多层绳索依次压扣，下层被上层压住不能硬穿',
+  },
+  peg_wrap: {
+    id: 'peg_wrap',
+    name: '绕钉圈',
+    badge: '绕钉圈',
+    desc: '绳环套在实心障碍钉上，需保留松量并翻越钉顶脱环',
+  },
+  double_hitch: {
+    id: 'double_hitch',
+    name: '双套结',
+    badge: '双套结',
+    desc: '绕钉圈又被上层绳压锁，须先移开上层再翻钉脱环',
+  },
+  slip_knot: {
+    id: 'slip_knot',
+    name: '单结 / 活结',
+    badge: '单结',
+    desc: '绳身自缠成活结套环，需先腾出松量再退环解扣',
+  },
+  interlock_loop: {
+    id: 'interlock_loop',
+    name: '绳间互套',
+    badge: '绳间互套',
+    desc: '多绳弯环彼此穿扣，叠加中段牵引约束',
+  },
+  anchor_braid: {
+    id: 'anchor_braid',
+    name: '铁索多股辫',
+    badge: '多股辫',
+    desc: '多股绳围绕锚定铁索编织缠绕',
+  },
+  grand_tangle: {
+    id: 'grand_tangle',
+    name: '复合死结',
+    badge: '复合死结',
+    desc: '嵌套弦阵+绕钉+自结+多股辫的终极拓扑结',
+  },
 };
 
 export const KNOT_CONFIG = {
@@ -309,12 +373,16 @@ export const MECHANIC_INFO = {
     tip: '步数用完将判失败，拉紧死结还会额外罚步。',
   },
   peg: {
-    label: '固定障碍钉',
-    tip: '铜木钉不可穿透，拖绳绕行解开。',
+    label: '绕钉与翻顶',
+    tip: '实心钉不可穿透！先移开上层压线，再点发光钉顶将松环翻出。',
   },
   time_limit: {
     label: '限时倒计时',
     tip: '时间归零将判失败，抓紧节奏理清线团。',
+  },
+  self_knot: {
+    label: '单结自环',
+    tip: '绳身自绕成环也算未解开！先解上层压线再抽散自环。',
   },
   mid_grip: {
     label: '中段牵引',

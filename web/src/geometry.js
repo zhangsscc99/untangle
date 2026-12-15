@@ -1,6 +1,6 @@
 // Exact 2D segment geometry, crossing detection, over/under weave layers & knot analysis (zero DOM deps)
 
-import { KNOT_CONFIG } from './constants.js';
+import { KNOT_CONFIG, PEG_CLEARANCE } from './constants.js';
 
 const DEFAULT_EPS = 1e-7;
 
@@ -559,4 +559,354 @@ export function detectKnotClusters(ropes, crossings, radius = KNOT_CONFIG.cluste
   );
 
   return { clusters, tension, deadKnotCount, alternatingPairs };
+}
+
+/**
+ * Find same-rope self-intersections (self-loops / overhand slip-knots).
+ * Only compares non-adjacent segments (sb >= sa + 2) and deduplicates near-identical hits.
+ */
+export function findSelfCrossings(rope) {
+  const selfHits = [];
+  const nodes = rope && rope.nodes;
+  if (!nodes || nodes.length < 4) return selfHits;
+  const lastSeg = nodes.length - 2;
+  const DEDUP_SQ = 1.5 * 1.5;
+
+  for (let sa = 0; sa <= lastSeg - 2; sa++) {
+    const a1 = nodes[sa];
+    const a2 = nodes[sa + 1];
+    for (let sb = sa + 2; sb <= lastSeg; sb++) {
+      const b1 = nodes[sb];
+      const b2 = nodes[sb + 1];
+      const hit = segmentsIntersect(a1, a2, b1, b2);
+      if (!hit) continue;
+
+      let dup = false;
+      for (let k = 0; k < selfHits.length; k++) {
+        const dx = selfHits[k].x - hit.x;
+        const dy = selfHits[k].y - hit.y;
+        if (dx * dx + dy * dy <= DEDUP_SQ) {
+          dup = true;
+          break;
+        }
+      }
+      if (dup) continue;
+
+      const zA = sampleSegmentZ(rope, sa, hit.t);
+      const zB = sampleSegmentZ(rope, sb, hit.u);
+      const aIsOver = Math.abs(zA - zB) > 1e-4 ? zA > zB : sb < sa;
+      const angA = Math.atan2(a2.y - a1.y, a2.x - a1.x);
+      const angB = Math.atan2(b2.y - b1.y, b2.x - b1.x);
+
+      selfHits.push({
+        x: hit.x,
+        y: hit.y,
+        ropeId: rope.id,
+        ropeA: rope.id,
+        ropeB: rope.id,
+        segA: sa,
+        segB: sb,
+        tA: hit.t,
+        tB: hit.u,
+        zA,
+        zB,
+        overRopeId: rope.id,
+        underRopeId: rope.id,
+        overSeg: aIsOver ? sa : sb,
+        underSeg: aIsOver ? sb : sa,
+        overT: aIsOver ? hit.t : hit.u,
+        underT: aIsOver ? hit.u : hit.t,
+        overZ: aIsOver ? zA : zB,
+        underZ: aIsOver ? zB : zA,
+        overAngle: aIsOver ? angA : angB,
+        underAngle: aIsOver ? angB : angA,
+        isSelfLoop: true,
+        type: hit.type,
+      });
+    }
+  }
+
+  return selfHits;
+}
+
+export function findAllSelfCrossings(ropes) {
+  const all = [];
+  for (let i = 0; i < ropes.length; i++) {
+    const hits = findSelfCrossings(ropes[i]);
+    for (let k = 0; k < hits.length; k++) all.push(hits[k]);
+  }
+  return all;
+}
+
+/**
+ * Exact algebraic winding number of the closed loop (rope + straight reverse chord)
+ * around obstacle peg Q.
+ * - 0 means rope does NOT enclose or wrap around peg Q (homotopic to straight chord in R^2 \ {Q}).
+ * - ±1 means rope hooks/wraps around peg Q once (cannot be pulled straight without crossing Q or flipping over Q's cap).
+ * - ±k means k full turns around peg Q.
+ */
+export function computePegWinding(rope, peg) {
+  const nodes = rope && rope.nodes;
+  if (!nodes || nodes.length < 2 || !peg) return 0;
+
+  let totalAngle = 0;
+  for (let i = 0; i < nodes.length - 1; i++) {
+    const ax = nodes[i].x - peg.x;
+    const ay = nodes[i].y - peg.y;
+    const bx = nodes[i + 1].x - peg.x;
+    const by = nodes[i + 1].y - peg.y;
+    const cross = ax * by - ay * bx;
+    const dot = ax * bx + ay * by;
+    totalAngle += Math.atan2(cross, dot);
+  }
+
+  // Close loop via straight chord from pinEnd back to pinStart
+  const first = nodes[0];
+  const last = nodes[nodes.length - 1];
+  const ax = last.x - peg.x;
+  const ay = last.y - peg.y;
+  const bx = first.x - peg.x;
+  const by = first.y - peg.y;
+  const closeAngle = Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
+
+  const winding = Math.round((totalAngle + closeAngle) / (Math.PI * 2));
+  return winding === 0 ? 0 : winding;
+}
+
+/**
+ * Compute all non-zero peg wraps across all ropes and pegs.
+ */
+export function computeBoardPegWraps(ropes, pegs) {
+  const wraps = [];
+  let totalTurns = 0;
+  if (!pegs || pegs.length === 0) return { wraps, totalTurns };
+
+  for (let r = 0; r < ropes.length; r++) {
+    const rope = ropes[r];
+    for (let p = 0; p < pegs.length; p++) {
+      const peg = pegs[p];
+      const w = computePegWinding(rope, peg);
+      if (w !== 0) {
+        const turns = Math.abs(w);
+        totalTurns += turns;
+        wraps.push({
+          ropeId: rope.id,
+          ropeIndex: r,
+          pegIndex: p,
+          winding: w,
+          turns,
+          peg,
+        });
+      }
+    }
+  }
+
+  return { wraps, totalTurns };
+}
+
+/**
+ * Physical Pull-Out Test ("抽离测试") for a single rope against solid obstacle pegs:
+ * Iteratively tightens a cloned copy of the rope toward its shortest path between pinStart and pinEnd
+ * WITHOUT ever allowing any segment to cross a peg center.
+ * If the tightened curve still snags on any peg (winding !== 0 or trapped behind a peg), returns free: false.
+ */
+export function runRopePullOutTest(rope, pegs = []) {
+  const nodes = rope.nodes;
+  const last = nodes.length - 1;
+  const chordLen = dist(nodes[0], nodes[last]);
+
+  if (!pegs || pegs.length === 0) {
+    return {
+      ropeId: rope.id,
+      free: true,
+      snagged: false,
+      snaggedPegs: [],
+      chordLength: chordLen,
+      tightenedLength: chordLen,
+      maxWinding: 0,
+    };
+  }
+
+  // Exact winding check first
+  const snaggedSet = new Set();
+  let maxWinding = 0;
+  for (let p = 0; p < pegs.length; p++) {
+    const w = Math.abs(computePegWinding(rope, pegs[p]));
+    if (w > maxWinding) maxWinding = w;
+    if (w > 0) snaggedSet.add(p);
+  }
+
+  // Physical string-tightening simulation preserving non-penetration of every peg
+  const pts = nodes.map((n) => ({ x: n.x, y: n.y }));
+  const ITERS = 28;
+  for (let iter = 0; iter < ITERS; iter++) {
+    for (let i = 1; i < last; i++) {
+      const prevX = pts[i].x;
+      const prevY = pts[i].y;
+      const targetX = (pts[i - 1].x + pts[i + 1].x) * 0.5;
+      const targetY = (pts[i - 1].y + pts[i + 1].y) * 0.5;
+      // Small conservative step so point can never jump across a peg center
+      const dx = targetX - prevX;
+      const dy = targetY - prevY;
+      const stepDist = Math.hypot(dx, dy);
+      const maxStep = 4.0;
+      const scale = stepDist > maxStep ? maxStep / stepDist : 1;
+      let nx = prevX + dx * scale;
+      let ny = prevY + dy * scale;
+
+      for (let p = 0; p < pegs.length; p++) {
+        const peg = pegs[p];
+        const minR = peg.r + PEG_CLEARANCE;
+        // Prevent crossing through peg cylinder along [prev -> next]
+        const swept = pointToSegment(peg, { x: prevX, y: prevY }, { x: nx, y: ny });
+        if (swept.dist < minR) {
+          // Stay on the entry side of the peg
+          const vx = prevX - peg.x;
+          const vy = prevY - peg.y;
+          const vd = Math.hypot(vx, vy) || 1;
+          const outX = vx / vd;
+          const outY = vy / vd;
+          const tx = nx - peg.x;
+          const ty = ny - peg.y;
+          const dot = tx * outX + ty * outY;
+          if (dot < minR) {
+            nx = peg.x + tx + outX * (minR - dot);
+            ny = peg.y + ty + outY * (minR - dot);
+          }
+          const nd = Math.hypot(nx - peg.x, ny - peg.y);
+          if (nd < minR) {
+            const sx = nd > 1e-5 ? (nx - peg.x) / nd : outX;
+            const sy = nd > 1e-5 ? (ny - peg.y) / nd : outY;
+            nx = peg.x + sx * minR;
+            ny = peg.y + sy * minR;
+          }
+        }
+      }
+      pts[i].x = nx;
+      pts[i].y = ny;
+    }
+    // Segment-peg pushout preserving prior side
+    for (let p = 0; p < pegs.length; p++) {
+      const peg = pegs[p];
+      const minR = peg.r + PEG_CLEARANCE;
+      for (let i = 0; i < last; i++) {
+        const proj = pointToSegment(peg, pts[i], pts[i + 1]);
+        if (proj.dist < minR) {
+          const d = proj.dist > 1e-5 ? proj.dist : 1;
+          const ox = proj.dist > 1e-5 ? (proj.x - peg.x) / d : 1;
+          const oy = proj.dist > 1e-5 ? (proj.y - peg.y) / d : 0;
+          const push = minR - proj.dist;
+          if (i > 0) {
+            pts[i].x += ox * push * (1 - proj.t);
+            pts[i].y += oy * push * (1 - proj.t);
+          }
+          if (i + 1 < last) {
+            pts[i + 1].x += ox * push * proj.t;
+            pts[i + 1].y += oy * push * proj.t;
+          }
+        }
+      }
+    }
+  }
+
+  const tightenedLength = ropeLength(pts);
+  // Also check if tightened rope winding around any peg is non-zero
+  const tightenedRope = { nodes: pts };
+  for (let p = 0; p < pegs.length; p++) {
+    if (computePegWinding(tightenedRope, pegs[p]) !== 0) {
+      snaggedSet.add(p);
+    }
+  }
+
+  const snaggedPegs = [...snaggedSet];
+  const snagged = snaggedPegs.length > 0;
+  return {
+    ropeId: rope.id,
+    free: !snagged,
+    snagged,
+    snaggedPegs,
+    chordLength: chordLen,
+    tightenedLength,
+    maxWinding,
+  };
+}
+
+/**
+ * Build directed over -> under interlock dependency graph.
+ * Identifies alternating mutual interlock pairs (A over B AND B over A) and total blocked under-links.
+ */
+export function buildInterlockGraph(ropes, crossings) {
+  const overToUnder = new Map();
+  const pairOverSet = new Map();
+  for (const r of ropes) overToUnder.set(r.id, new Set());
+
+  for (let i = 0; i < crossings.length; i++) {
+    const c = crossings[i];
+    if (!overToUnder.has(c.overRopeId)) overToUnder.set(c.overRopeId, new Set());
+    overToUnder.get(c.overRopeId).add(c.underRopeId);
+    const key = `${Math.min(c.ropeA, c.ropeB)}:${Math.max(c.ropeA, c.ropeB)}`;
+    if (!pairOverSet.has(key)) pairOverSet.set(key, new Set());
+    pairOverSet.get(key).add(c.overRopeId);
+  }
+
+  const mutualPairs = [];
+  for (const [key, overIds] of pairOverSet.entries()) {
+    if (overIds.size >= 2) {
+      mutualPairs.push(key);
+    }
+  }
+
+  // Count directed blocking edges (how many distinct over->under constraints exist)
+  let directedEdges = 0;
+  for (const set of overToUnder.values()) directedEdges += set.size;
+
+  return {
+    overToUnder,
+    mutualPairs,
+    mutualInterlockCount: mutualPairs.length,
+    directedEdges,
+    hasInterlock: crossings.length > 0,
+  };
+}
+
+/**
+ * Unified Topological Untangle & Pull-Out Test (replaces naive "2D crossings === 0").
+ * A board is truly untangled ONLY when ALL of the following hold:
+ *  1) Zero inter-rope crossings & zero over/under interlocks (crossingCount === 0)
+ *  2) Zero peg wraps across every (rope, peg) pair (winding number === 0, pegWrapCount === 0)
+ *  3) Zero same-rope self-loops (selfLoopCount === 0)
+ *  4) Every rope passes the physical Pull-Out Test without snagging on any peg (pullOutFree === true)
+ */
+export function evaluateBoardTopology(ropes, pegs = []) {
+  const crossings = findCrossings(ropes);
+  const selfCrossings = findAllSelfCrossings(ropes);
+  const { wraps: pegWraps, totalTurns: pegWrapCount } = computeBoardPegWraps(ropes, pegs);
+  const interlock = buildInterlockGraph(ropes, crossings);
+
+  const pullOutResults = [];
+  let pullOutFree = true;
+  for (let i = 0; i < ropes.length; i++) {
+    const res = runRopePullOutTest(ropes[i], pegs);
+    pullOutResults.push(res);
+    if (!res.free) pullOutFree = false;
+  }
+
+  const crossingCount = crossings.length;
+  const selfLoopCount = selfCrossings.length;
+  const totalLocks = crossingCount + pegWrapCount + selfLoopCount;
+  const isUntangled = crossingCount === 0 && pegWrapCount === 0 && selfLoopCount === 0 && pullOutFree;
+
+  return {
+    crossings,
+    crossingCount,
+    selfCrossings,
+    selfLoopCount,
+    pegWraps,
+    pegWrapCount,
+    interlock,
+    pullOutResults,
+    pullOutFree,
+    totalLocks,
+    isUntangled,
+  };
 }

@@ -4,6 +4,11 @@ import {
   segmentsIntersect,
   findCrossings,
   countCrossings,
+  findSelfCrossings,
+  computePegWinding,
+  runRopePullOutTest,
+  buildInterlockGraph,
+  evaluateBoardTopology,
   computeRopeBaseDrawOrder,
   buildOverPassPlan,
   minVertexCoverSize,
@@ -191,4 +196,117 @@ test('minVertexCoverSize identifies single-drag impossible triangle tangles (VC 
     { ropeA: 1, ropeB: 2 },
     { ropeA: 2, ropeB: 0 },
   ]), 2);
+});
+
+test('computePegWinding & runRopePullOutTest: distinguishes free arc (W=0) vs wrapped peg (|W|>=1)', () => {
+  const peg = { x: 180, y: 240, r: 13 };
+
+  // Straight cord left of peg -> winding === 0, pull-out free!
+  const freeNodes = Array.from({ length: 21 }, (_, i) => ({ x: 80, y: 100 + i * 14, z: 1 }));
+  const freeRope = createRope({ id: 0, colorIndex: 0, nodes: freeNodes, segLen: 36 });
+  assert.equal(computePegWinding(freeRope, peg), 0);
+  const freePull = runRopePullOutTest(freeRope, [peg]);
+  assert.equal(freePull.free, true);
+  assert.equal(freePull.snagged, false);
+
+  // Hooked around right side of peg (U-turn enclosing peg) -> |winding| === 1, pull-out snagged!
+  const ctrl = [
+    { x: 80, y: 100 },
+    { x: 180, y: 195 },
+    { x: 245, y: 240 },
+    { x: 180, y: 285 },
+    { x: 80, y: 380 },
+  ];
+  const wrappedNodes = [];
+  for (let i = 0; i <= 20; i++) {
+    const u = (i / 20) * (ctrl.length - 1);
+    const seg = Math.min(ctrl.length - 2, Math.floor(u));
+    const t = u - seg;
+    wrappedNodes.push({
+      x: ctrl[seg].x + (ctrl[seg + 1].x - ctrl[seg].x) * t,
+      y: ctrl[seg].y + (ctrl[seg + 1].y - ctrl[seg].y) * t,
+      z: 1,
+    });
+  }
+  const wrappedRope = createRope({ id: 1, colorIndex: 1, nodes: wrappedNodes, segLen: 36 });
+  assert.equal(Math.abs(computePegWinding(wrappedRope, peg)), 1);
+  const snaggedPull = runRopePullOutTest(wrappedRope, [peg]);
+  assert.equal(snaggedPull.free, false);
+  assert.equal(snaggedPull.snagged, true);
+  assert.ok(snaggedPull.snaggedPegs.includes(0));
+});
+
+test('evaluateBoardTopology NEGATIVE & POSITIVE cases: 0 crossings dragged to empty space but still wrapped around peg -> NOT cleared!', () => {
+  const peg = { x: 180, y: 240, r: 13 };
+  // Rope 0 is pulled far out into empty space to the RIGHT of the peg (ZERO crossings with Rope 1!),
+  // yet its endpoints are on the left so it still wraps around the peg (|W| === 1)!
+  const ctrl = [
+    { x: 76, y: 110 },
+    { x: 180, y: 190 },
+    { x: 260, y: 240 },
+    { x: 180, y: 290 },
+    { x: 76, y: 370 },
+  ];
+  const wrappedNodes = [];
+  for (let i = 0; i <= 20; i++) {
+    const u = (i / 20) * (ctrl.length - 1);
+    const seg = Math.min(ctrl.length - 2, Math.floor(u));
+    const t = u - seg;
+    wrappedNodes.push({
+      x: ctrl[seg].x + (ctrl[seg + 1].x - ctrl[seg].x) * t,
+      y: ctrl[seg].y + (ctrl[seg + 1].y - ctrl[seg].y) * t,
+      z: 1,
+    });
+  }
+  const rope0Wrapped = createRope({ id: 0, colorIndex: 0, nodes: wrappedNodes, segLen: 38 });
+  // Rope 1 sits cleanly far on the right edge (0 inter-rope crossings!)
+  const rope1Free = createRope({
+    id: 1,
+    colorIndex: 1,
+    nodes: Array.from({ length: 21 }, (_, i) => ({ x: 324, y: 110 + i * 13, z: 2 })),
+    segLen: 36,
+  });
+
+  // Negative case 1: 0 inter-rope crossings, yet wrapped around peg -> MUST BE NOT UNTANGLED!
+  const negPeg = evaluateBoardTopology([rope0Wrapped, rope1Free], [peg]);
+  assert.equal(negPeg.crossingCount, 0, 'inter-rope crossings must be 0');
+  assert.equal(negPeg.pegWrapCount, 1, 'pegWrapCount must detect 1 wrap around peg');
+  assert.equal(negPeg.pullOutFree, false, 'pull-out test must snag on peg');
+  assert.equal(negPeg.isUntangled, false, '0 crossings but still wrapped around peg MUST NOT clear!');
+
+  // Negative case 2: 0 inter-rope crossings, 0 peg wraps, yet same-rope self-loop -> MUST BE NOT UNTANGLED!
+  const loopNodes = [
+    { x: 60, y: 120, z: 1 },
+    { x: 140, y: 280, z: 1 },
+    { x: 180, y: 200, z: 1.5 },
+    { x: 100, y: 200, z: 2 },
+    { x: 60, y: 360, z: 2 },
+  ];
+  const selfRope = createRope({ id: 2, colorIndex: 2, nodes: loopNodes, segLen: 120 });
+  assert.ok(findSelfCrossings(selfRope).length >= 1, 'must detect same-rope self-loop');
+  const negSelf = evaluateBoardTopology([selfRope, rope1Free], []);
+  assert.equal(negSelf.crossingCount, 0);
+  assert.equal(negSelf.selfLoopCount, 1);
+  assert.equal(negSelf.isUntangled, false, '0 inter-rope crossings with self-loop MUST NOT clear!');
+
+  // Positive case: both ropes cleanly on their home sides, 0 crossings, 0 peg wraps, 0 self-loops -> UNTANGLED!
+  const rope0Clean = createRope({
+    id: 0,
+    colorIndex: 0,
+    nodes: Array.from({ length: 21 }, (_, i) => ({ x: 76, y: 110 + i * 13, z: 1 })),
+    segLen: 36,
+  });
+  const pos = evaluateBoardTopology([rope0Clean, rope1Free], [peg]);
+  assert.equal(pos.crossingCount, 0);
+  assert.equal(pos.pegWrapCount, 0);
+  assert.equal(pos.selfLoopCount, 0);
+  assert.equal(pos.pullOutFree, true);
+  assert.equal(pos.isUntangled, true, 'clean board must pass topological untangle test');
+
+  // Interlock graph test
+  const rOver = createRope({ id: 0, colorIndex: 0, nodes: [{ x: 40, y: 180, z: 3 }, { x: 240, y: 180, z: 3 }], segLen: 200 });
+  const rUnder = createRope({ id: 1, colorIndex: 1, nodes: [{ x: 140, y: 80, z: 1 }, { x: 140, y: 280, z: 1 }], segLen: 200 });
+  const ig = buildInterlockGraph([rOver, rUnder], findCrossings([rOver, rUnder]));
+  assert.equal(ig.hasInterlock, true);
+  assert.ok(ig.overToUnder.get(0).has(1));
 });

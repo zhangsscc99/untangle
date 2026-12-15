@@ -75,12 +75,20 @@ async function burnMovesToFail(page) {
 }
 
 async function solveCurrentBoardWithRealDrags(page) {
-  // First try replaying solutionMoves from current live node positions (respecting top-to-bottom weave order),
-  // then sweep each draggable rope's nodes to solvedRopes if any crossings remain.
+  // Replay solutionMoves cleanly in LIFO order (supporting both 'drag' and 'peg_flip'!)
   const initial = await page.evaluate(() => window.__UNTANGLE__.getState());
   for (const mv of initial.solutionMoves || []) {
     const cur = await page.evaluate(() => window.__UNTANGLE__.getState());
-    if (cur.crossings === 0 || cur.status !== 'playing') return;
+    if (cur.isUntangled || cur.status !== 'playing') return;
+
+    if (mv.type === 'peg_flip') {
+      const peg = cur.pegs && cur.pegs[mv.pegIndex];
+      if (!peg) continue;
+      const pt = await page.evaluate(({ x, y }) => window.__UNTANGLE__.boardToClient(x, y), peg);
+      await page.mouse.click(pt.x, pt.y);
+      continue;
+    }
+
     const rope = cur.ropes.find((r) => r.id === mv.ropeId);
     if (!rope || rope.locked) continue;
     const idx = typeof mv.nodeIdx === 'number' ? mv.nodeIdx : 10;
@@ -88,7 +96,7 @@ async function solveCurrentBoardWithRealDrags(page) {
     const waypoints = mv.waypoints || [];
     if (waypoints.length === 0) continue;
     const lastWp = waypoints[waypoints.length - 1];
-    if (Math.hypot(lastWp.x - from.x, lastWp.y - from.y) < 8) continue;
+    if (Math.hypot(lastWp.x - from.x, lastWp.y - from.y) < 6) continue;
 
     const coords = await page.evaluate(({ fx, fy, wps }) => ({
       start: window.__UNTANGLE__.boardToClient(fx, fy),
@@ -98,20 +106,49 @@ async function solveCurrentBoardWithRealDrags(page) {
     await page.mouse.move(coords.start.x, coords.start.y);
     await page.mouse.down();
     for (const pt of coords.points) {
-      await page.mouse.move(pt.x, pt.y, { steps: 12 });
+      await page.mouse.move(pt.x, pt.y, { steps: 18 });
     }
     await page.mouse.up();
   }
 
+  // Sweep any residual slight drag lag on non-wrapped ropes to 0 crossings while keeping peg wrap intact
   for (let pass = 0; pass < 2; pass++) {
     const st = await page.evaluate(() => window.__UNTANGLE__.getState());
-    if (st.crossings === 0 || st.status !== 'playing') return;
+    if (st.crossings === 0 || st.status !== 'playing') break;
+    const wrappedId = init.solutionMoves.find((m) => m.type === 'peg_flip')?.ropeId;
+    for (const r of st.ropes) {
+      if (r.id === wrappedId || r.locked) continue;
+      const from = r.nodes[10];
+      const dest = st.solvedRopes[r.id].nodes[10];
+      if (Math.hypot(dest.x - from.x, dest.y - from.y) < 12) continue;
+      const coords = await page.evaluate(({ fx, fy, tx, ty }) => ({
+        start: window.__UNTANGLE__.boardToClient(fx, fy),
+        end: window.__UNTANGLE__.boardToClient(tx, ty),
+      }), { fx: from.x, fy: from.y, tx: dest.x, ty: dest.y });
+      await page.mouse.move(coords.start.x, coords.start.y);
+      await page.mouse.down();
+      await page.mouse.move(coords.end.x, coords.end.y, { steps: 14 });
+      await page.mouse.up();
+    }
+  }
+
+  for (let pass = 0; pass < 2; pass++) {
+    const st = await page.evaluate(() => window.__UNTANGLE__.getState());
+    if (st.isUntangled || st.status !== 'playing') return;
+
+    // Click any ready peg wraps first
+    if (st.pegWraps > 0 && st.pegs) {
+      for (const peg of st.pegs) {
+        const pt = await page.evaluate(({ x, y }) => window.__UNTANGLE__.boardToClient(x, y), peg);
+        await page.mouse.click(pt.x, pt.y);
+      }
+    }
 
     const slots = pass === 0 ? [5, 15, 10] : [10, 6, 14];
     for (const slot of slots) {
       for (let rIdx = 0; rIdx < st.ropes.length; rIdx++) {
         const cur = await page.evaluate(() => window.__UNTANGLE__.getState());
-        if (cur.crossings === 0 || cur.status !== 'playing') return;
+        if (cur.isUntangled || cur.status !== 'playing') return;
         const rope = cur.ropes[rIdx];
         if (!rope || rope.locked) continue;
         const useSlot = rope.midGrip ? 10 : slot;
@@ -384,7 +421,7 @@ test('?level=N jumps directly, Level 8 timed fail works, and Restart completes i
   await page.goto(`${baseUrl}/?level=7`, { waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId('level-badge')).toHaveText('第 7 关');
   await expect(page.locator('#app')).toHaveAttribute('data-level', '7');
-  await expect(page.getByTestId('mechanic-tip')).toContainText('固定障碍钉');
+  await expect(page.getByTestId('mechanic-tip')).toContainText('绕钉');
   await expect(page.getByTestId('timer-pill')).toBeHidden();
 
   // Level 8 introduces countdown timer -> timeout triggers fail overlay with 超时
@@ -525,9 +562,14 @@ test('Timed Rush countdown enforcement triggers timeout fail overlay with score 
   expect(endState.timeRemainingSec).toBe(0);
 });
 
-test('Default Level 12 canvas shows five bright, low-saturation macaron hues', async ({ page }) => {
-  await page.goto(`${baseUrl}/?level=12`);
+test('Default Level 12 loads in < 300ms and shows five bright, low-saturation macaron hues', async ({ page }) => {
+  await page.goto(`${baseUrl}/?level=12`, { waitUntil: 'domcontentloaded' });
   await expect(page.getByTestId('level-badge')).toHaveText('第 12 关');
+
+  const l12State = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(l12State.bootLoadMs).toBeLessThan(300);
+  expect(l12State.pegWraps).toBeGreaterThanOrEqual(1);
+  expect(l12State.knotType).toBe('double_hitch');
 
   // Read the rendered board including highlights, edges, pegs and shadows.
   // Use absolute RGB chroma to exclude warm whites without biasing toward pastels.
@@ -562,4 +604,128 @@ test('Default Level 12 canvas shows five bright, low-saturation macaron hues', a
   expect(colors.coverage).toBeGreaterThan(0.09);
   expect(colors.pastelShare).toBeGreaterThan(0.72);
   for (const share of colors.hueShares) expect(share).toBeGreaterThan(0.06);
+});
+
+test('Real drag of under-rope across over-rope is BLOCKED; dragging in correct LIFO order clears', async ({ page }) => {
+  await page.goto(`${baseUrl}/?level=1`, { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('level-badge')).toHaveText('第 1 关');
+  await expect(page.getByTestId('crossing-count')).toHaveText('2');
+
+  // In Level 1, Rope 0 is OVER Rope 1. Grab Rope 1 (UNDER rope) at an exposed segment (node 5)
+  // and try dragging it straight across Rope 0 -> MUST BE PHYSICALLY BLOCKED!
+  const underDrag = await page.evaluate(() => {
+    const st = window.__UNTANGLE__.getState();
+    const underRope = st.ropes[1];
+    const grabPt = underRope.nodes[5];
+    return {
+      start: window.__UNTANGLE__.boardToClient(grabPt.x, grabPt.y),
+      end: window.__UNTANGLE__.boardToClient(40, 240),
+    };
+  });
+
+  await page.mouse.move(underDrag.start.x, underDrag.start.y);
+  await page.mouse.down();
+  await page.mouse.move(underDrag.end.x, underDrag.end.y, { steps: 14 });
+  await page.mouse.up();
+
+  const afterWrongDrag = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(afterWrongDrag.lastBlockedByOver).toBe(true);
+  expect(afterWrongDrag.crossings).toBeGreaterThanOrEqual(2);
+  expect(afterWrongDrag.status).toBe('playing');
+  await expect(page.getByTestId('win-overlay')).toBeHidden();
+
+  // Now drag Rope 0 (OVER rope) in proper LIFO order -> clears cleanly to win!
+  const overDrag = await page.evaluate(() => {
+    const st = window.__UNTANGLE__.getState();
+    const mv = st.solutionMoves[0];
+    const liveFrom = st.ropes[mv.ropeId].nodes[mv.nodeIdx];
+    const dest = mv.waypoints[mv.waypoints.length - 1];
+    return {
+      start: window.__UNTANGLE__.boardToClient(liveFrom.x, liveFrom.y),
+      end: window.__UNTANGLE__.boardToClient(dest.x, dest.y),
+    };
+  });
+  await page.mouse.move(overDrag.start.x, overDrag.start.y);
+  await page.mouse.down();
+  await page.mouse.move(overDrag.end.x, overDrag.end.y, { steps: 16 });
+  await page.mouse.up();
+
+  await expect(page.getByTestId('crossing-count')).toHaveText('0');
+  await expect(page.getByTestId('win-overlay')).toBeVisible();
+  await expect(page.locator('#app')).toHaveAttribute('data-state', 'won');
+});
+
+test('Topology win rule on Level 7 (绕钉圈): 0 crossings with active peg wrap does NOT win; flipping peg cap DOES win', async ({ page }) => {
+  await page.goto(`${baseUrl}/?level=7`, { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('level-badge')).toHaveText('第 7 关');
+
+  const init = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(init.knotType).toBe('peg_wrap');
+  expect(init.pegWraps).toBeGreaterThanOrEqual(1);
+  await expect(page.getByTestId('wraps-count')).toHaveText(String(init.pegWraps));
+
+  // Execute ONLY the drag moves (skipping peg_flip) so inter-rope crossings reach 0 while peg wrap remains!
+  for (const mv of init.solutionMoves) {
+    if (mv.type === 'peg_flip') continue;
+    const cur = await page.evaluate(() => window.__UNTANGLE__.getState());
+    if (cur.status !== 'playing') break;
+    const rope = cur.ropes.find((r) => r.id === mv.ropeId);
+    const from = rope.nodes[mv.nodeIdx];
+    const coords = await page.evaluate(({ fx, fy, wps }) => ({
+      start: window.__UNTANGLE__.boardToClient(fx, fy),
+      points: wps.map((p) => window.__UNTANGLE__.boardToClient(p.x, p.y)),
+    }), { fx: from.x, fy: from.y, wps: mv.waypoints });
+    await page.mouse.move(coords.start.x, coords.start.y);
+    await page.mouse.down();
+    for (const pt of coords.points) {
+      await page.mouse.move(pt.x, pt.y, { steps: 18 });
+    }
+    await page.mouse.up();
+  }
+
+  // Sweep any residual slight drag lag on non-wrapped ropes to 0 crossings while keeping peg wrap intact
+  for (let pass = 0; pass < 2; pass++) {
+    const st = await page.evaluate(() => window.__UNTANGLE__.getState());
+    if (st.crossings === 0 || st.status !== 'playing') break;
+    const wrappedId = init.solutionMoves.find((m) => m.type === 'peg_flip')?.ropeId;
+    for (const r of st.ropes) {
+      if (r.id === wrappedId || r.locked) continue;
+      const from = r.nodes[10];
+      const dest = st.solvedRopes[r.id].nodes[10];
+      if (Math.hypot(dest.x - from.x, dest.y - from.y) < 12) continue;
+      const coords = await page.evaluate(({ fx, fy, tx, ty }) => ({
+        start: window.__UNTANGLE__.boardToClient(fx, fy),
+        end: window.__UNTANGLE__.boardToClient(tx, ty),
+      }), { fx: from.x, fy: from.y, tx: dest.x, ty: dest.y });
+      await page.mouse.move(coords.start.x, coords.start.y);
+      await page.mouse.down();
+      await page.mouse.move(coords.end.x, coords.end.y, { steps: 14 });
+      await page.mouse.up();
+    }
+  }
+
+  // Inter-rope crossings === 0, YET peg wrap still active -> MUST NOT WIN!
+  const mid = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(mid.crossings).toBe(0);
+  expect(mid.pegWraps).toBeGreaterThanOrEqual(1);
+  expect(mid.isUntangled).toBe(false);
+  expect(mid.status).toBe('playing');
+  await expect(page.getByTestId('win-overlay')).toBeHidden();
+  await expect(page.getByTestId('near-win-banner')).toContainText('翻出');
+
+  // Now perform real untangling action: click the glowing peg top cap to flip the slack bight over the peg!
+  const flipMoves = init.solutionMoves.filter((m) => m.type === 'peg_flip');
+  expect(flipMoves.length).toBeGreaterThanOrEqual(1);
+  for (const fm of flipMoves) {
+    const peg = mid.pegs[fm.pegIndex];
+    const pt = await page.evaluate(({ x, y }) => window.__UNTANGLE__.boardToClient(x, y), peg);
+    await page.mouse.click(pt.x, pt.y);
+  }
+
+  const end = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(end.crossings).toBe(0);
+  expect(end.pegWraps).toBe(0);
+  expect(end.isUntangled).toBe(true);
+  expect(end.status).toBe('won');
+  await expect(page.getByTestId('win-overlay')).toBeVisible();
 });

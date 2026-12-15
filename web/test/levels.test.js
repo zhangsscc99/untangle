@@ -152,6 +152,7 @@ test('each level introduces at most 1 new mechanic relative to previous level', 
     if (spec.pegCount > 0) assert.ok(seen.has('peg'), `L${spec.id} uses pegs before peg mechanic`);
     if (spec.moveLimit !== null) assert.ok(seen.has('move_limit'), `L${spec.id} uses moveLimit before move_limit`);
     if (spec.timeLimitSec !== null) assert.ok(seen.has('time_limit'), `L${spec.id} uses timeLimitSec before time_limit`);
+    if (spec.requireSelfLoops > 0) assert.ok(seen.has('self_knot'), `L${spec.id} uses self loops before self_knot`);
     if (spec.midGripCount > 0) assert.ok(seen.has('mid_grip'), `L${spec.id} uses midGrip before mid_grip`);
     if (spec.lockedCount > 0) assert.ok(seen.has('locked_rope'), `L${spec.id} uses locked rope before locked_rope`);
     if (spec.nestedChords) assert.ok(seen.has('nested_weave'), `L${spec.id} uses nestedChords before nested_weave`);
@@ -179,15 +180,40 @@ test('all 36 levels: exact crossings, physics-proven solvable, minMoves verified
     if (id >= 2) {
       assert.ok(lv.vertexCoverSize >= 2, `L${id} crossing graph VC (${lv.vertexCoverSize}) < 2`);
       assert.equal(canClearInSingleDrag(lv), false, `L${id} must NOT be clearable in a single drag!`);
+    }
+    if (id >= 3) {
       assert.ok(
         lv.knotSummary && lv.knotSummary.alternatingPairs >= 1,
         `L${id} should contain alternating over/under braided weave pairs`
       );
     }
+    assert.ok(lv.knotType && lv.knotTypeName, `L${id} must declare knotType and knotTypeName`);
+    if (lv.requirePegWraps > 0) {
+      assert.ok(lv.initialPegWraps >= 1, `L${id} (${lv.knotTypeName}) must start with >=1 real peg wrap`);
+    }
+    if (lv.requireSelfLoops > 0) {
+      assert.ok(lv.initialSelfLoops >= 1, `L${id} (${lv.knotTypeName}) must start with >=1 real self-loop`);
+    }
     if (id >= 4) {
       assert.ok(lv.par >= lv.solutionMoves.length, `L${id} par (${lv.par}) < verified solutionMoves (${lv.solutionMoves.length})`);
     }
   }
+});
+
+test('first-frame load time budget: cold ?level=12 and all 36 prebaked levels load well under 300ms', () => {
+  const t12 = performance.now();
+  const l12 = generateLevel(12);
+  const l12Ms = performance.now() - t12;
+  assert.ok(l12.ropeCount === 5 && l12.initialPegWraps >= 1);
+  assert.ok(l12Ms < 300, `L12 load time (${l12Ms.toFixed(1)}ms) exceeded 300ms budget`);
+
+  const tAll = performance.now();
+  for (let id = 1; id <= TOTAL_LEVELS; id++) {
+    const lv = generateLevel(id);
+    assert.ok(lv.solutionMoves.length >= lv.minMoves);
+  }
+  const allMs = performance.now() - tAll;
+  assert.ok(allMs < 300, `Loading all 36 levels took ${allMs.toFixed(1)}ms (>300ms)`);
 });
 
 test('all Boss stages, Par Challenge stages, Time Rush stages & Zen tiers are solvable and non-single-drag', () => {
