@@ -22,7 +22,96 @@ export const PHYSICS = {
   maxStretchRatio: 0.98,
   midGripMinRatio: 0.30,
   midGripMaxRatio: 0.70,
+  pinResistancePerLayer: 0.09,
+  minPinMobility: 0.62,
 };
+
+export const KNOT_CONFIG = {
+  clusterRadius: 46,
+  cinchPullStrength: 5.2,
+  cinchAffectRadius: 72,
+  severeDeltaThreshold: 2,
+  timeRushPenaltySec: 3,
+  deadKnotClusterCount: 3,
+};
+
+export const HINT_CONFIG = {
+  classicCharges: 2,
+  parCharges: 1,
+  rushCharges: 1,
+  bossCharges: 1,
+  dailyCharges: 2,
+  cooldownMs: 8000,
+  durationMs: 3200,
+  starCapOnUse: 2,
+};
+
+export const GAME_MODES = {
+  classic: {
+    id: 'classic',
+    name: '经典解结',
+    shortName: '经典',
+    icon: '🪢',
+    desc: '36 关递进缠结主线，上下穿插与收紧物理',
+    hasPenalty: true,
+    hasTimer: false,
+    freeHints: false,
+  },
+  par_challenge: {
+    id: 'par_challenge',
+    name: '限步精算',
+    shortName: '限步',
+    icon: '🎯',
+    desc: '在严格 Par 步数内解开死结，赢取金银铜勋章',
+    hasPenalty: true,
+    hasTimer: false,
+    freeHints: false,
+  },
+  time_rush: {
+    id: 'time_rush',
+    name: '限时冲刺',
+    shortName: '限时',
+    icon: '⏱️',
+    desc: '90 秒连续解线冲刺，过关加时，拉紧扣秒',
+    hasPenalty: true,
+    hasTimer: true,
+    defaultTimeSec: 90,
+    clearBonusSec: 12,
+    freeHints: false,
+  },
+  boss: {
+    id: 'boss',
+    name: 'Boss 缠团',
+    shortName: 'Boss',
+    icon: '👑',
+    desc: '6 大多绳多钉终极线团，击破缠绕度赢取奖杯',
+    hasPenalty: true,
+    hasTimer: false,
+    freeHints: false,
+  },
+  zen: {
+    id: 'zen',
+    name: '禅意慢解',
+    shortName: '禅',
+    icon: '🌿',
+    desc: '无限步数、无计时、无惩罚，放松体验编织手感',
+    hasPenalty: false,
+    hasTimer: false,
+    freeHints: true,
+  },
+  daily: {
+    id: 'daily',
+    name: '每日挑战',
+    shortName: '每日',
+    icon: '📅',
+    desc: '每日离线确定性唯一种子，记录连续打卡连胜',
+    hasPenalty: true,
+    hasTimer: false,
+    freeHints: false,
+  },
+};
+
+export const MODE_ORDER = ['classic', 'par_challenge', 'time_rush', 'boss', 'zen', 'daily'];
 
 export const THEMES = {
   earbud: {
@@ -57,6 +146,7 @@ export const PALETTES = [
       '#8B5CF6', // Soft Plum
       '#E0569C', // Berry Rose
       '#2B9EB3', // Ocean Teal
+      '#7B9E3B', // Olive Moss
     ],
   },
   {
@@ -76,6 +166,7 @@ export const PALETTES = [
       '#B388EB',
       '#F497B6',
       '#72B5A4',
+      '#A8C66C',
     ],
   },
   {
@@ -95,6 +186,7 @@ export const PALETTES = [
       '#B56BFF',
       '#FF66C4',
       '#38F9D7',
+      '#B8F229',
     ],
   },
   {
@@ -114,6 +206,7 @@ export const PALETTES = [
       '#7D6B91',
       '#B56576',
       '#3F7D73',
+      '#8C7853',
     ],
   },
   {
@@ -133,6 +226,7 @@ export const PALETTES = [
       '#9B5DE5',
       '#F15BB5',
       '#00BBF9',
+      '#C87D55',
     ],
   },
   {
@@ -152,16 +246,18 @@ export const PALETTES = [
       '#B07CE8',
       '#E27A9E',
       '#68D1C4',
+      '#A8B86C',
     ],
   },
 ];
 
 export const CHAPTERS = [
-  { id: 1, name: '初遇绕线', subtitle: '轻拖解开缠绕', color: '#E85D5A', start: 1, end: 6 },
-  { id: 2, name: '木钉迷阵', subtitle: '绕开固定障碍钉', color: '#E89B2D', start: 7, end: 13 },
-  { id: 3, name: '步步精打', subtitle: '步数受限精准解结', color: '#2CA58D', start: 14, end: 19 },
-  { id: 4, name: '中段牵引', subtitle: '仅可握持中段套筒', color: '#3A86D4', start: 20, end: 25 },
-  { id: 5, name: '极境解结', subtitle: '铁索锚定与七弦终试', color: '#8B5CF6', start: 26, end: 32 },
+  { id: 1, name: '初遇绕线', subtitle: '上下穿插与初识解结', color: '#E85D5A', start: 1, end: 6 },
+  { id: 2, name: '木钉迷阵', subtitle: '绕钉穿行与防收紧', color: '#E89B2D', start: 7, end: 12 },
+  { id: 3, name: '步步精打', subtitle: '步数受限精准解结', color: '#2CA58D', start: 13, end: 18 },
+  { id: 4, name: '中段牵引', subtitle: '仅可握持中段套筒', color: '#3A86D4', start: 19, end: 24 },
+  { id: 5, name: '铁索锚定', subtitle: '锚定铁索与多层压线', color: '#8B5CF6', start: 25, end: 30 },
+  { id: 6, name: '宗师死结', subtitle: '嵌套弦阵与八线大结', color: '#E0569C', start: 31, end: 36 },
 ];
 
 export const MECHANIC_INFO = {
@@ -170,16 +266,16 @@ export const MECHANIC_INFO = {
     tip: '按住彩色绳身向箭头方向拖动，交叉归零即可过关！',
   },
   multi_rope: {
-    label: '多绳交织',
-    tip: '三根以上绳子缠绕在一起，先解开最外层的绳子更轻松！',
+    label: '立体穿插',
+    tip: '观察阴影判断哪根压在上方，先松开上层线；拉错方向会拉紧线团！',
   },
   peg: {
     label: '固定障碍钉',
-    tip: '铜木钉会挡住绳子，拖动绳身绕过障碍钉！',
+    tip: '铜木钉会挡住绳子，拖动绳身绕过障碍钉再解开！',
   },
   move_limit: {
     label: '步数限制',
-    tip: '上方显示剩余步数，在步数耗尽前解开所有交叉！',
+    tip: '步数有限，拉紧打结会额外罚步，先理清压线顺序再动手！',
   },
   mid_grip: {
     label: '中段牵引',
@@ -189,4 +285,21 @@ export const MECHANIC_INFO = {
     label: '固定锚定线',
     tip: '带金属铆钉的锚定线不可拖动，请移动其他绳子绕开它！',
   },
+  nested_weave: {
+    label: '嵌套弦阵',
+    tip: '绳子端点内外套叠，沿线追踪起点与终点，由外向内层层解开！',
+  },
 };
+
+export const ACHIEVEMENTS = [
+  { id: 'first_clear', name: '初解一结', icon: '🪢', desc: '通过第 1 关教学关卡' },
+  { id: 'no_hint_master', name: '慧眼识结', icon: '👁️', desc: '不使用提示获得正式关 3★ 评价' },
+  { id: 'combo_4', name: '丝滑连解', icon: '⚡', desc: '单局达成 4 连击解交叉' },
+  { id: 'streak_5', name: '五连不败', icon: '🔥', desc: '达成 5 关连胜纪录' },
+  { id: 'par_gold', name: '精算金勋', icon: '🎯', desc: '在限步精算模式拿到 S 级金勋章' },
+  { id: 'rush_500', name: '疾风解手', icon: '⏱️', desc: '限时冲刺单局得分达到 500 分' },
+  { id: 'boss_first', name: '初破缠团', icon: '👑', desc: '击败任意 1 个 Boss 缠团' },
+  { id: 'boss_all', name: '缠团终结者', icon: '🏆', desc: '击败全部 6 个 Boss 缠团' },
+  { id: 'zen_3', name: '心如止水', icon: '🌿', desc: '在禅意慢解模式完成 3 局' },
+  { id: 'knot_survivor', name: '化险为夷', icon: '🛡️', desc: '触发死结收紧后仍成功通关' },
+];

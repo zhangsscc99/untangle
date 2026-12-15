@@ -55,8 +55,8 @@ body {
   margin: 0 auto;
   display: flex;
   flex-direction: column;
-  padding: max(10px, env(safe-area-inset-top)) 12px max(10px, env(safe-area-inset-bottom));
-  gap: 8px;
+  padding: max(8px, env(safe-area-inset-top)) 10px max(8px, env(safe-area-inset-bottom));
+  gap: 6px;
   background: var(--bg-shell);
   box-shadow: var(--shadow-soft);
   position: relative;
@@ -805,4 +805,313 @@ body.theme-dark .daily-chip {
   height: 15px;
   border-radius: 50%;
   border: 1px solid rgba(0, 0, 0, 0.14);
+}
+
+/* Prominent Mode Switcher Ribbon */
+.mode-ribbon {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.mode-tab {
+  height: 30px;
+  padding: 0 3px;
+  border-radius: 10px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.1s ease, background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.mode-tab:active {
+  transform: scale(0.95);
+}
+
+.mode-tab.active {
+  background: linear-gradient(135deg, var(--accent), var(--accent-dark));
+  color: #FFFFFF;
+  border-color: transparent;
+  box-shadow: 0 3px 10px rgba(232, 93, 90, 0.28);
+}
+
+/* Extra Status Pills (Timer, Score, Knot Tension, Combo) */
+.stat-group {
+  flex-wrap: wrap;
+}
+
+.stat-pill {
+  padding: 4px 9px;
+}
+
+.stat-timer {
+  border-color: rgba(58, 134, 212, 0.45);
+  background: rgba(58, 134, 212, 0.12);
+}
+
+.stat-timer .stat-value {
+  color: #2B72C4;
+}
+
+body.theme-dark .stat-timer .stat-value {
+  color: #63B3FF;
+}
+
+.stat-timer.urgent {
+  border-color: var(--accent);
+  background: rgba(232, 93, 90, 0.18);
+  animation: pulseBanner 0.65s ease-in-out infinite;
+}
+
+.stat-timer.urgent .stat-value {
+  color: var(--accent);
+}
+
+.stat-score .stat-value {
+  color: var(--mint);
+}
+
+.stat-knot {
+  font-weight: 700;
+  font-size: 11px;
+}
+
+.stat-knot.tangled {
+  border-color: rgba(232, 155, 45, 0.55);
+  background: rgba(232, 155, 45, 0.14);
+  color: #B96F0A;
+}
+
+.stat-knot.dead_knot {
+  border-color: var(--accent);
+  background: rgba(232, 93, 90, 0.18);
+  color: var(--accent-dark);
+  animation: pulseBanner 0.8s ease-in-out infinite;
+}
+
+body.theme-dark .stat-knot.tangled {
+  color: #FFD166;
+}
+
+body.theme-dark .stat-knot.dead_knot {
+  color: #FF7B79;
+}
+
+.stat-combo {
+  border-color: rgba(139, 92, 246, 0.48);
+  background: rgba(139, 92, 246, 0.14);
+  color: #7C3AED;
+}
+
+body.theme-dark .stat-combo {
+  color: #C4B5FD;
+}
+
+/* Boss Integrity Bar */
+.boss-bar {
+  flex-shrink: 0;
+  padding: 6px 10px;
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(232, 93, 90, 0.13), rgba(232, 155, 45, 0.12));
+  border: 1px solid rgba(232, 93, 90, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.boss-bar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.boss-phase-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #FFFFFF;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.boss-hp-track {
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(120, 96, 86, 0.18);
+  overflow: hidden;
+}
+
+.boss-hp-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #E85D5A, #F59E0B);
+  transition: width 0.25s ease;
+}
+
+/* Zen Bar */
+.zen-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px;
+  border-radius: 12px;
+  background: rgba(44, 165, 141, 0.11);
+  border: 1px solid rgba(44, 165, 141, 0.3);
+}
+
+.zen-bar-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--mint);
+}
+
+.zen-chips {
+  display: flex;
+  gap: 5px;
+}
+
+.zen-chip {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.zen-chip.active {
+  background: var(--mint);
+  color: #FFFFFF;
+  border-color: transparent;
+}
+
+/* Hub Sheet Tabs & Mode Lists */
+.sheet-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.sheet-tab {
+  height: 34px;
+  border-radius: 11px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-shell);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.sheet-tab.active {
+  background: var(--accent);
+  color: #FFFFFF;
+  border-color: transparent;
+}
+
+.mode-stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mode-stage-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: 14px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-shell);
+  color: var(--text-main);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 0.1s ease, border-color 0.15s ease;
+}
+
+.mode-stage-card:active {
+  transform: scale(0.98);
+}
+
+.mode-stage-card.cleared {
+  border-color: rgba(44, 165, 141, 0.5);
+  background: var(--bg-card);
+}
+
+.mode-stage-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mode-stage-info strong {
+  font-size: 13px;
+}
+
+.mode-stage-info small {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.mode-stage-badge {
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--amber);
+  white-space: nowrap;
+}
+
+/* Achievements Grid */
+.achievements-grid {
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.ach-card {
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-shell);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  opacity: 0.55;
+}
+
+.ach-card.unlocked {
+  opacity: 1;
+  background: var(--bg-card);
+  border-color: rgba(232, 155, 45, 0.55);
+  box-shadow: 0 3px 10px rgba(232, 155, 45, 0.12);
+}
+
+.ach-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.ach-desc {
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 1.3;
+}
+
+.action-btn.cooldown {
+  opacity: 0.62;
 }

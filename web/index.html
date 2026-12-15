@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#F4EFE6" />
   <link rel="icon" href="data:," />
-  <title>解线 Untangle — 耳机线与毛线解谜</title>
+  <title>解线 Untangle — 立体编织解结与多模式挑战</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <div id="app" class="app-shell" data-state="playing">
+  <div id="app" class="app-shell" data-state="playing" data-mode="classic">
     <!-- Top Header -->
     <header class="top-bar">
-      <button id="btn-levels" class="level-pill" type="button" data-testid="btn-levels" aria-label="选择关卡">
+      <button id="btn-levels" class="level-pill" type="button" data-testid="btn-levels" aria-label="选择关卡与模式进度">
         <span id="level-badge" class="level-badge" data-testid="level-badge">第 1 关</span>
         <span id="level-name" class="level-name">第一缕线</span>
         <span class="pill-caret">▾</span>
@@ -28,6 +28,16 @@
       </div>
     </header>
 
+    <!-- Prominent Multi-Mode Switcher Ribbon -->
+    <nav class="mode-ribbon" id="mode-ribbon" data-testid="mode-ribbon" aria-label="玩法模式">
+      <button type="button" class="mode-tab active" data-mode="classic" data-testid="mode-tab-classic">🪢 经典</button>
+      <button type="button" class="mode-tab" data-mode="par_challenge" data-testid="mode-tab-par_challenge">🎯 限步</button>
+      <button type="button" class="mode-tab" data-mode="time_rush" data-testid="mode-tab-time_rush">⏱️ 限时</button>
+      <button type="button" class="mode-tab" data-mode="boss" data-testid="mode-tab-boss">👑 Boss</button>
+      <button type="button" class="mode-tab" data-mode="zen" data-testid="mode-tab-zen">🌿 禅</button>
+      <button type="button" class="mode-tab" data-mode="daily" data-testid="mode-tab-daily">📅 每日</button>
+    </nav>
+
     <!-- Live Status Ribbon -->
     <section class="status-bar">
       <div class="stat-group">
@@ -39,6 +49,20 @@
           <span id="moves-label" class="stat-label">步数</span>
           <strong id="moves-count" class="stat-value" data-testid="moves-count">0</strong>
         </div>
+        <div class="stat-pill stat-timer hidden" id="timer-pill" data-testid="timer-pill">
+          <span class="stat-label">⏱</span>
+          <strong id="timer-count" class="stat-value" data-testid="timer-count">90.0s</strong>
+        </div>
+        <div class="stat-pill stat-score hidden" id="score-pill" data-testid="score-pill">
+          <span class="stat-label">分</span>
+          <strong id="score-count" class="stat-value" data-testid="score-count">0</strong>
+        </div>
+        <div class="stat-pill stat-knot hidden" id="knot-pill" data-testid="knot-pill">
+          <span id="knot-label">松散</span>
+        </div>
+        <div class="stat-pill stat-combo hidden" id="combo-pill" data-testid="combo-pill">
+          <strong id="combo-count">x2</strong>
+        </div>
         <div class="stat-pill stat-streak hidden" id="streak-pill" data-testid="streak-pill">
           <span>🔥</span>
           <strong id="streak-count">0</strong>
@@ -47,6 +71,27 @@
 
       <div id="near-win-banner" class="near-win-banner hidden" data-testid="near-win-banner" aria-live="polite"></div>
     </section>
+
+    <!-- Boss Integrity Bar (Boss mode only) -->
+    <div id="boss-bar" class="boss-bar hidden" data-testid="boss-bar">
+      <div class="boss-bar-head">
+        <span id="boss-bar-title" class="boss-bar-title">👑 Boss 缠团</span>
+        <span id="boss-phase-tag" class="boss-phase-tag">阶段 I</span>
+      </div>
+      <div class="boss-hp-track">
+        <div id="boss-hp-fill" class="boss-hp-fill" style="width: 100%"></div>
+      </div>
+    </div>
+
+    <!-- Zen Difficulty Strip (Zen mode only) -->
+    <div id="zen-bar" class="zen-bar hidden" data-testid="zen-bar">
+      <span class="zen-bar-label">禅意难度</span>
+      <div class="zen-chips">
+        <button type="button" class="zen-chip" data-zen-tier="calm">轻柔 3绳</button>
+        <button type="button" class="zen-chip active" data-zen-tier="flow">沉浸 5绳</button>
+        <button type="button" class="zen-chip" data-zen-tier="deep">冥想 6绳</button>
+      </div>
+    </div>
 
     <!-- Coach-mark tip (Tutorial & First-Mechanic intro only) -->
     <div id="mechanic-tip" class="mechanic-tip hidden" data-testid="mechanic-tip">
@@ -59,8 +104,8 @@
       <div id="board-frame" class="board-frame">
         <canvas id="game-canvas" data-testid="game-canvas"></canvas>
 
-        <!-- In-board transient toast (e.g. blocked locked rope / mid-grip reminder) -->
-        <div id="board-toast" class="board-toast hidden" aria-live="polite"></div>
+        <!-- In-board transient toast -->
+        <div id="board-toast" class="board-toast hidden" data-testid="board-toast" aria-live="polite"></div>
 
         <!-- Victory Overlay Card -->
         <div id="win-overlay" class="overlay-backdrop hidden" data-testid="win-overlay" role="dialog" aria-modal="true">
@@ -74,15 +119,15 @@
             </div>
             <div class="result-metrics">
               <div class="metric-item">
-                <span class="metric-label">步数</span>
+                <span class="metric-label" id="win-m1-label">步数</span>
                 <strong id="win-moves">1</strong>
               </div>
               <div class="metric-item">
-                <span class="metric-label">用时</span>
+                <span class="metric-label" id="win-m2-label">用时</span>
                 <strong id="win-time">2.4s</strong>
               </div>
               <div class="metric-item">
-                <span class="metric-label">连胜</span>
+                <span class="metric-label" id="win-m3-label">连胜</span>
                 <strong id="win-streak">1</strong>
               </div>
             </div>
@@ -94,12 +139,26 @@
           </div>
         </div>
 
-        <!-- Out-of-Moves Overlay Card (Levels 14+) -->
+        <!-- Out-of-Moves / Timeout Overlay Card -->
         <div id="fail-overlay" class="overlay-backdrop hidden" data-testid="fail-overlay" role="dialog" aria-modal="true">
           <div class="result-card fail-card">
-            <div class="result-eyebrow">步数耗尽</div>
-            <h2 class="result-title">差一点就解开了！</h2>
-            <p class="result-sub" id="fail-desc">还剩 2 处交叉，再试一次马上过关。</p>
+            <div class="result-eyebrow" id="fail-eyebrow" data-testid="fail-eyebrow">步数耗尽</div>
+            <h2 class="result-title" id="fail-title" data-testid="fail-title">差一点就解开了！</h2>
+            <p class="result-sub" id="fail-desc" data-testid="fail-desc">还剩 2 处交叉，再试一次马上过关。</p>
+            <div class="result-metrics hidden" id="fail-rush-metrics">
+              <div class="metric-item">
+                <span class="metric-label">总得分</span>
+                <strong id="fail-rush-score">0</strong>
+              </div>
+              <div class="metric-item">
+                <span class="metric-label">连破局数</span>
+                <strong id="fail-rush-stages">0</strong>
+              </div>
+              <div class="metric-item">
+                <span class="metric-label">历史最高</span>
+                <strong id="fail-rush-best">0</strong>
+              </div>
+            </div>
             <div class="result-actions">
               <button id="btn-fail-retry" class="btn btn-primary" type="button" data-testid="btn-fail-retry">立刻重开</button>
             </div>
@@ -116,27 +175,33 @@
       </button>
       <button id="btn-hint" class="action-btn" type="button" data-testid="btn-hint">
         <span class="action-icon">💡</span>
-        <span class="action-label">提示</span>
+        <span class="action-label" id="hint-btn-label" data-testid="hint-btn-label">提示</span>
       </button>
-      <button id="btn-daily" class="action-btn" type="button" data-testid="btn-daily">
-        <span class="action-icon">📅</span>
-        <span class="action-label" id="daily-btn-label">每日一关</span>
+      <button id="btn-achievements" class="action-btn" type="button" data-testid="btn-achievements">
+        <span class="action-icon">🏆</span>
+        <span class="action-label" id="ach-btn-label">徽章 0/10</span>
       </button>
       <button id="btn-next-quick" class="action-btn action-next" type="button" data-testid="btn-next-quick">
         <span class="action-icon">→</span>
-        <span class="action-label">下一关</span>
+        <span class="action-label" id="next-btn-label">下一关</span>
       </button>
     </footer>
 
-    <!-- Level Select & Progress Sheet -->
+    <!-- Level & Multi-Mode Hub Sheet -->
     <div id="levels-modal" class="sheet-backdrop hidden" data-testid="levels-modal" role="dialog" aria-modal="true">
       <div class="sheet-panel">
         <div class="sheet-header">
           <div>
-            <h3 class="sheet-title">关卡与进度</h3>
-            <p class="sheet-subtitle" id="progress-summary">已通关 0/32 · 总星数 ★ 0/96</p>
+            <h3 class="sheet-title">关卡与多模式进度</h3>
+            <p class="sheet-subtitle" id="progress-summary">已通关 0/36 · 总星数 ★ 0</p>
           </div>
           <button id="btn-close-levels" class="close-btn" type="button" aria-label="关闭">✕</button>
+        </div>
+
+        <div class="sheet-tabs" id="hub-tabs">
+          <button type="button" class="sheet-tab active" data-hub="classic">经典 36 关</button>
+          <button type="button" class="sheet-tab" data-hub="par">限步精算</button>
+          <button type="button" class="sheet-tab" data-hub="boss">Boss 缠团</button>
         </div>
 
         <div class="daily-feature-card" id="daily-feature-card" data-testid="daily-feature-card">
@@ -158,7 +223,7 @@
         <div class="sheet-header">
           <div>
             <h3 class="sheet-title">材质与配色</h3>
-            <p class="sheet-subtitle" id="palette-stars-info">收集星星解锁更多主题配色</p>
+            <p class="sheet-subtitle" id="palette-stars-info">跨模式累计星数解锁更多配色</p>
           </div>
           <button id="btn-close-palette" class="close-btn" type="button" aria-label="关闭">✕</button>
         </div>
@@ -177,6 +242,20 @@
         </div>
 
         <div id="palette-grid" class="palette-grid" data-testid="palette-grid"></div>
+      </div>
+    </div>
+
+    <!-- Achievements Sheet -->
+    <div id="achievements-modal" class="sheet-backdrop hidden" data-testid="achievements-modal" role="dialog" aria-modal="true">
+      <div class="sheet-panel sheet-panel-sm">
+        <div class="sheet-header">
+          <div>
+            <h3 class="sheet-title">成就徽章</h3>
+            <p class="sheet-subtitle" id="ach-summary">跨模式收集荣誉徽章</p>
+          </div>
+          <button id="btn-close-ach" class="close-btn" type="button" aria-label="关闭">✕</button>
+        </div>
+        <div id="achievements-grid" class="achievements-grid" data-testid="achievements-grid"></div>
       </div>
     </div>
   </div>

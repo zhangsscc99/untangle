@@ -8,5 +8,6 @@
 | 2026-12-15 | `lane/web` | 单元测试（`cd web && npm test`） | 已通过 | 27/27 全绿（32 关与每日一关物理求解校验全过） |
 | 2026-12-15 | `lane/web` | Playwright E2E（`--repeat-each=3`） | 已通过 | 12/12 全绿（390×844 竖屏真拖拽过关、`?level=N`、重开 < 300ms） |
 | 2026-12-15 | `lane/web` | `docs/REPORT-web.md` 与 `lane/web` 提交 | 已完成 | 详见 [REPORT-web.md](./REPORT-web.md) |
+| 2026-12-15 | `lane/web2` | 第二轮加深：立体 over/under 编织 + 死结收紧 + 36 关 + 6 大模式 | 已完成 | 40/40 单测 + 18/18 Playwright E2E (`--repeat-each=3`) 全绿，详见 [REPORT-web2.md](./REPORT-web2.md) |
 | 待定 | `lane/douyin` | 抖音小站版 `douyin/` | 独立车道 | 由 `lane/douyin` 推进，互不修改目录 |
 | 待定 | 部署 | 公网部署 `openfolio.uk/untangle/`（端口 3043） | 待合并后执行 | 需完成线上手机竖屏指标采样 |

@@ -1,4 +1,4 @@
-// 32 curated levels + offline deterministic Daily Challenge + physics-verified solvability
+// 36 deepened curated levels + Boss/Par/Rush/Zen/Daily generators + physics & single-drag impossibility proofs
 
 import {
   BOARD_W,
@@ -9,7 +9,14 @@ import {
   PEG_CLEARANCE,
 } from './constants.js';
 import { createRng, hashString, formatLocalDateKey } from './rng.js';
-import { dist, countCrossings, pointToSegment } from './geometry.js';
+import {
+  dist,
+  findCrossings,
+  countCrossings,
+  pointToSegment,
+  minVertexCoverSize,
+  detectKnotClusters,
+} from './geometry.js';
 import {
   createRope,
   cloneRopes,
@@ -17,53 +24,80 @@ import {
   settleRope,
   isNodeGrabbable,
   getMidGripRange,
+  assignBraidedWeaveZ,
 } from './physics.js';
 
 export const LEVEL_SPECS = [
   // Chapter 1: 初遇绕线 (Levels 1-6)
-  { id: 1, chapter: 1, name: '第一缕线', ropeCount: 2, targetCrossings: 2, minMoves: 1, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, newMechanic: 'tutorial_drag', estimatedWinRate: '99%', hookTrigger: '手势引导 + 秒解首胜 + 彩纸动效' },
-  { id: 2, chapter: 1, name: '双向解扣', ropeCount: 2, targetCrossings: 2, minMoves: 2, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '97%', hookTrigger: '还差 1 处提示 + 三星首评' },
-  { id: 3, chapter: 1, name: '双环相扣', ropeCount: 2, targetCrossings: 4, minMoves: 2, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '94%', hookTrigger: '3 连胜火苗 + 解锁「马卡龙软糖」配色' },
-  { id: 4, chapter: 1, name: '三线初遇', ropeCount: 3, targetCrossings: 4, minMoves: 3, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, newMechanic: 'multi_rope', estimatedWinRate: '92%', hookTrigger: '新机制高亮 + 还差 1 处提示' },
-  { id: 5, chapter: 1, name: '彩绳三角', ropeCount: 3, targetCrossings: 6, minMoves: 3, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '89%', hookTrigger: '连胜积累 + 三星冲榜' },
-  { id: 6, chapter: 1, name: '章节小结', ropeCount: 3, targetCrossings: 6, minMoves: 4, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '86%', hookTrigger: 'Ch1 通关成就 + 每日一关推荐' },
+  { id: 1, chapter: 1, name: '第一缕线', ropeCount: 2, targetCrossings: 2, minMoves: 1, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'tutorial_drag', estimatedWinRate: '99%', hookTrigger: '手势引导 + 秒解首胜 + 彩纸动效' },
+  { id: 2, chapter: 1, name: '双向解扣', ropeCount: 2, targetCrossings: 4, minMoves: 2, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '95%', hookTrigger: '立体压线初体验 + 三星首评' },
+  { id: 3, chapter: 1, name: '双环相扣', ropeCount: 2, targetCrossings: 4, minMoves: 2, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '92%', hookTrigger: '3 连胜火苗 + 解锁「马卡龙软糖」' },
+  { id: 4, chapter: 1, name: '三线初结', ropeCount: 3, targetCrossings: 6, minMoves: 3, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'multi_rope', estimatedWinRate: '84%', hookTrigger: '正式去提示环 + 上下穿插 + 不可一步清零' },
+  { id: 5, chapter: 1, name: '三角互锁', ropeCount: 3, targetCrossings: 8, minMoves: 4, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '79%', hookTrigger: '解交叉连击 + 防收紧手感' },
+  { id: 6, chapter: 1, name: '初章死结', ropeCount: 3, targetCrossings: 10, minMoves: 4, moveLimit: null, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '75%', hookTrigger: 'Ch1 通关里程碑 + 多模式解锁感' },
 
-  // Chapter 2: 木钉迷阵 (Levels 7-13)
-  { id: 7, chapter: 2, name: '绕柱而行', ropeCount: 3, targetCrossings: 6, minMoves: 4, moveLimit: null, pegCount: 1, midGripCount: 0, lockedCount: 0, newMechanic: 'peg', estimatedWinRate: '85%', hookTrigger: '障碍钉光环演示' },
-  { id: 8, chapter: 2, name: '独木难支', ropeCount: 3, targetCrossings: 8, minMoves: 4, moveLimit: null, pegCount: 1, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '82%', hookTrigger: '还差 2/1 处紧张提醒' },
-  { id: 9, chapter: 2, name: '四线入局', ropeCount: 4, targetCrossings: 8, minMoves: 5, moveLimit: null, pegCount: 1, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '80%', hookTrigger: '累计 12★ 解锁「赛博霓虹」配色' },
-  { id: 10, chapter: 2, name: '双钉门扉', ropeCount: 4, targetCrossings: 8, minMoves: 5, moveLimit: null, pegCount: 2, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '78%', hookTrigger: '极速重开冲三星' },
-  { id: 11, chapter: 2, name: '交叉穿行', ropeCount: 4, targetCrossings: 10, minMoves: 5, moveLimit: null, pegCount: 2, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '76%', hookTrigger: '还差 3/2/1 处递进提示' },
-  { id: 12, chapter: 2, name: '回廊织影', ropeCount: 4, targetCrossings: 10, minMoves: 6, moveLimit: null, pegCount: 2, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '74%', hookTrigger: '连胜里程碑' },
-  { id: 13, chapter: 2, name: '钉阵终试', ropeCount: 4, targetCrossings: 12, minMoves: 6, moveLimit: null, pegCount: 3, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '71%', hookTrigger: 'Ch2 通关里程碑' },
+  // Chapter 2: 木钉迷阵 (Levels 7-12)
+  { id: 7, chapter: 2, name: '绕柱而行', ropeCount: 3, targetCrossings: 10, minMoves: 5, moveLimit: null, pegCount: 1, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'peg', estimatedWinRate: '74%', hookTrigger: '障碍钉光环演示 + 绕钉脱环' },
+  { id: 8, chapter: 2, name: '四线围钉', ropeCount: 4, targetCrossings: 12, minMoves: 5, moveLimit: null, pegCount: 1, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '71%', hookTrigger: '四线互锁编织 + 12★ 赛博霓虹' },
+  { id: 9, chapter: 2, name: '双钉门扉', ropeCount: 4, targetCrossings: 12, minMoves: 5, moveLimit: null, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '68%', hookTrigger: '极速重开 + 连击音效升调' },
+  { id: 10, chapter: 2, name: '穿廊解结', ropeCount: 4, targetCrossings: 14, minMoves: 6, moveLimit: null, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '65%', hookTrigger: 'L10 进阶 6 步深结 + 还差 1 处张力' },
+  { id: 11, chapter: 2, name: '回旋绕柱', ropeCount: 4, targetCrossings: 16, minMoves: 6, moveLimit: null, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '63%', hookTrigger: '多环双拖解开成就感' },
+  { id: 12, chapter: 2, name: '三钉困阵', ropeCount: 5, targetCrossings: 16, minMoves: 7, moveLimit: null, pegCount: 3, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '60%', hookTrigger: 'Ch2 通关徽章' },
 
-  // Chapter 3: 步步精打 (Levels 14-19)
-  { id: 14, chapter: 3, name: '精准起步', ropeCount: 4, targetCrossings: 12, minMoves: 6, moveLimit: 13, pegCount: 2, midGripCount: 0, lockedCount: 0, newMechanic: 'move_limit', estimatedWinRate: '75%', hookTrigger: '限步槽高亮演示 + <300ms 一键重开' },
-  { id: 15, chapter: 3, name: '节制牵引', ropeCount: 4, targetCrossings: 12, minMoves: 6, moveLimit: 12, pegCount: 2, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '72%', hookTrigger: '累计 24★ 解锁「京都抹茶」配色' },
-  { id: 16, chapter: 3, name: '五彩经纬', ropeCount: 5, targetCrossings: 14, minMoves: 7, moveLimit: 14, pegCount: 2, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '70%', hookTrigger: '剩余步数 + 还差 1 处双重张力' },
-  { id: 17, chapter: 3, name: '错落双钉', ropeCount: 5, targetCrossings: 14, minMoves: 7, moveLimit: 13, pegCount: 2, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '68%', hookTrigger: '三星重玩动机' },
-  { id: 18, chapter: 3, name: '步步为营', ropeCount: 5, targetCrossings: 16, minMoves: 8, moveLimit: 14, pegCount: 2, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '65%', hookTrigger: '极速重开无弹窗' },
-  { id: 19, chapter: 3, name: '精算终局', ropeCount: 5, targetCrossings: 16, minMoves: 8, moveLimit: 14, pegCount: 3, midGripCount: 0, lockedCount: 0, newMechanic: null, estimatedWinRate: '63%', hookTrigger: 'Ch3 通关里程碑' },
+  // Chapter 3: 步步精打 (Levels 13-18)
+  { id: 13, chapter: 3, name: '精准起步', ropeCount: 5, targetCrossings: 16, minMoves: 7, moveLimit: 16, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: 'move_limit', estimatedWinRate: '62%', hookTrigger: '限步槽高亮 + 拉紧罚步策略感' },
+  { id: 14, chapter: 3, name: '五线经纬', ropeCount: 5, targetCrossings: 18, minMoves: 8, moveLimit: 17, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '58%', hookTrigger: '24★ 解锁「京都抹茶」' },
+  { id: 15, chapter: 3, name: '节制牵引', ropeCount: 5, targetCrossings: 18, minMoves: 8, moveLimit: 17, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '56%', hookTrigger: '剩余步数紧迫感 + 无提示冲 3★' },
+  { id: 16, chapter: 3, name: '三钉交织', ropeCount: 5, targetCrossings: 20, minMoves: 8, moveLimit: 18, pegCount: 3, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '54%', hookTrigger: '高连击粒子爆发' },
+  { id: 17, chapter: 3, name: '步步为营', ropeCount: 5, targetCrossings: 20, minMoves: 9, moveLimit: 19, pegCount: 3, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '51%', hookTrigger: '先松外层再抽内芯' },
+  { id: 18, chapter: 3, name: '精算终局', ropeCount: 5, targetCrossings: 22, minMoves: 9, moveLimit: 19, pegCount: 3, midGripCount: 0, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '49%', hookTrigger: 'Ch3 通关里程碑' },
 
-  // Chapter 4: 中段牵引 (Levels 20-25)
-  { id: 20, chapter: 4, name: '握持中枢', ropeCount: 5, targetCrossings: 16, minMoves: 8, moveLimit: 15, pegCount: 2, midGripCount: 1, lockedCount: 0, newMechanic: 'mid_grip', estimatedWinRate: '66%', hookTrigger: '中段发光套筒演示' },
-  { id: 21, chapter: 4, name: '双袖交锋', ropeCount: 5, targetCrossings: 18, minMoves: 9, moveLimit: 16, pegCount: 2, midGripCount: 2, lockedCount: 0, newMechanic: null, estimatedWinRate: '63%', hookTrigger: '还差 2/1 处强反馈' },
-  { id: 22, chapter: 4, name: '窄道回旋', ropeCount: 5, targetCrossings: 18, minMoves: 9, moveLimit: 16, pegCount: 3, midGripCount: 2, lockedCount: 0, newMechanic: null, estimatedWinRate: '60%', hookTrigger: '累计 42★ 解锁「落日橘海」配色' },
-  { id: 23, chapter: 4, name: '六线华章', ropeCount: 6, targetCrossings: 20, minMoves: 10, moveLimit: 18, pegCount: 2, midGripCount: 2, lockedCount: 0, newMechanic: null, estimatedWinRate: '58%', hookTrigger: '连胜保卫战' },
-  { id: 24, chapter: 4, name: '织梭穿针', ropeCount: 6, targetCrossings: 20, minMoves: 10, moveLimit: 17, pegCount: 3, midGripCount: 2, lockedCount: 0, newMechanic: null, estimatedWinRate: '55%', hookTrigger: '三星冲刺' },
-  { id: 25, chapter: 4, name: '牵引大师', ropeCount: 6, targetCrossings: 22, minMoves: 11, moveLimit: 18, pegCount: 3, midGripCount: 3, lockedCount: 0, newMechanic: null, estimatedWinRate: '52%', hookTrigger: 'Ch4 通关里程碑' },
+  // Chapter 4: 中段牵引 (Levels 19-24)
+  { id: 19, chapter: 4, name: '握持中枢', ropeCount: 6, targetCrossings: 22, minMoves: 9, moveLimit: 19, pegCount: 2, midGripCount: 1, lockedCount: 0, nestedChords: false, newMechanic: 'mid_grip', estimatedWinRate: '52%', hookTrigger: '中段发光套筒演示' },
+  { id: 20, chapter: 4, name: '双袖十步', ropeCount: 6, targetCrossings: 24, minMoves: 10, moveLimit: 20, pegCount: 2, midGripCount: 1, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '48%', hookTrigger: 'L20 迈入 10 步深水区' },
+  { id: 21, chapter: 4, name: '窄道回旋', ropeCount: 6, targetCrossings: 24, minMoves: 10, moveLimit: 20, pegCount: 3, midGripCount: 2, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '46%', hookTrigger: '42★ 解锁「落日橘海」' },
+  { id: 22, chapter: 4, name: '六线华章', ropeCount: 6, targetCrossings: 26, minMoves: 10, moveLimit: 21, pegCount: 3, midGripCount: 2, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '44%', hookTrigger: '连胜保卫战' },
+  { id: 23, chapter: 4, name: '织梭穿针', ropeCount: 6, targetCrossings: 26, minMoves: 11, moveLimit: 22, pegCount: 3, midGripCount: 2, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '42%', hookTrigger: '无提示 3★ 荣耀' },
+  { id: 24, chapter: 4, name: '牵引大师', ropeCount: 6, targetCrossings: 28, minMoves: 11, moveLimit: 22, pegCount: 3, midGripCount: 3, lockedCount: 0, nestedChords: false, newMechanic: null, estimatedWinRate: '40%', hookTrigger: 'Ch4 通关里程碑' },
 
-  // Chapter 5: 极境解结 (Levels 26-32)
-  { id: 26, chapter: 5, name: '铁索横江', ropeCount: 6, targetCrossings: 22, minMoves: 11, moveLimit: 19, pegCount: 2, midGripCount: 1, lockedCount: 1, newMechanic: 'locked_rope', estimatedWinRate: '55%', hookTrigger: '金属铆钉锚定线高亮演示' },
-  { id: 27, chapter: 5, name: '绕锚解结', ropeCount: 6, targetCrossings: 24, minMoves: 12, moveLimit: 20, pegCount: 2, midGripCount: 1, lockedCount: 1, newMechanic: null, estimatedWinRate: '51%', hookTrigger: '还差 3/2/1 处递进高亮' },
-  { id: 28, chapter: 5, name: '铜钉封喉', ropeCount: 6, targetCrossings: 24, minMoves: 12, moveLimit: 19, pegCount: 3, midGripCount: 2, lockedCount: 1, newMechanic: null, estimatedWinRate: '48%', hookTrigger: '累计 65★ 解锁「鎏金织锦」配色' },
-  { id: 29, chapter: 5, name: '七弦合鸣', ropeCount: 7, targetCrossings: 26, minMoves: 13, moveLimit: 22, pegCount: 2, midGripCount: 2, lockedCount: 1, newMechanic: null, estimatedWinRate: '46%', hookTrigger: '高阶 7 绳交织成就感' },
-  { id: 30, chapter: 5, name: '千丝万缕', ropeCount: 7, targetCrossings: 26, minMoves: 13, moveLimit: 21, pegCount: 3, midGripCount: 2, lockedCount: 1, newMechanic: null, estimatedWinRate: '44%', hookTrigger: '30 关大关里程碑' },
-  { id: 31, chapter: 5, name: '幽径绝艺', ropeCount: 7, targetCrossings: 28, minMoves: 14, moveLimit: 22, pegCount: 3, midGripCount: 2, lockedCount: 1, newMechanic: null, estimatedWinRate: '41%', hookTrigger: '极限步数 + 极速重开' },
-  { id: 32, chapter: 5, name: '终极解线', ropeCount: 7, targetCrossings: 30, minMoves: 15, moveLimit: 24, pegCount: 4, midGripCount: 2, lockedCount: 1, newMechanic: null, estimatedWinRate: '38%', hookTrigger: '全通关荣耀 + 满星收集目标' },
+  // Chapter 5: 铁索锚定 (Levels 25-30)
+  { id: 25, chapter: 5, name: '铁索横江', ropeCount: 7, targetCrossings: 28, minMoves: 11, moveLimit: 22, pegCount: 2, midGripCount: 1, lockedCount: 1, nestedChords: false, newMechanic: 'locked_rope', estimatedWinRate: '43%', hookTrigger: '金属铆钉锚定线演示' },
+  { id: 26, chapter: 5, name: '绕锚解结', ropeCount: 7, targetCrossings: 30, minMoves: 11, moveLimit: 23, pegCount: 2, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '40%', hookTrigger: '上下分区跨锚绕线' },
+  { id: 27, chapter: 5, name: '七弦初鸣', ropeCount: 7, targetCrossings: 30, minMoves: 11, moveLimit: 24, pegCount: 2, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '38%', hookTrigger: '65★ 解锁「鎏金织锦」' },
+  { id: 28, chapter: 5, name: '铜钉封喉', ropeCount: 7, targetCrossings: 32, minMoves: 12, moveLimit: 24, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '36%', hookTrigger: '死结逃生徽章' },
+  { id: 29, chapter: 5, name: '千丝万缕', ropeCount: 8, targetCrossings: 32, minMoves: 12, moveLimit: 25, pegCount: 2, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '34%', hookTrigger: '多层压线极限追踪' },
+  { id: 30, chapter: 5, name: '铁索终试', ropeCount: 8, targetCrossings: 34, minMoves: 12, moveLimit: 25, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: false, newMechanic: null, estimatedWinRate: '33%', hookTrigger: '30 关大师里程碑' },
+
+  // Chapter 6: 宗师死结 (Levels 31-36)
+  { id: 31, chapter: 6, name: '套弦迷宫', ropeCount: 8, targetCrossings: 34, minMoves: 13, moveLimit: 26, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: true, newMechanic: 'nested_weave', estimatedWinRate: '35%', hookTrigger: '嵌套弦阵首次登场，彻底告别一眼看穿' },
+  { id: 32, chapter: 6, name: '内外双扣', ropeCount: 8, targetCrossings: 36, minMoves: 13, moveLimit: 27, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '32%', hookTrigger: '沿线追根溯源' },
+  { id: 33, chapter: 6, name: '四钉锁巢', ropeCount: 8, targetCrossings: 36, minMoves: 13, moveLimit: 27, pegCount: 4, midGripCount: 2, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '30%', hookTrigger: '高阶 4 钉穿绕' },
+  { id: 34, chapter: 6, name: '八线乱麻', ropeCount: 8, targetCrossings: 38, minMoves: 14, moveLimit: 28, pegCount: 4, midGripCount: 2, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '28%', hookTrigger: '8 绳满编高密度线团' },
+  { id: 35, chapter: 6, name: '九转回结', ropeCount: 8, targetCrossings: 40, minMoves: 14, moveLimit: 29, pegCount: 4, midGripCount: 3, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '26%', hookTrigger: '极限步数精算' },
+  { id: 36, chapter: 6, name: '宗师终结', ropeCount: 8, targetCrossings: 42, minMoves: 15, moveLimit: 30, pegCount: 4, midGripCount: 3, lockedCount: 1, nestedChords: true, newMechanic: null, estimatedWinRate: '24%', hookTrigger: '全 36 关通关荣耀 + 满星收集' },
 ];
 
 export const TOTAL_LEVELS = LEVEL_SPECS.length;
+
+export const BOSS_SPECS = [
+  { id: 1, name: '耳机口袋噩梦', subtitle: '6 绳双钉死结', ropeCount: 6, targetCrossings: 24, minMoves: 10, moveLimit: 20, pegCount: 2, midGripCount: 1, lockedCount: 0, nestedChords: true },
+  { id: 2, name: '毛线篮风暴', subtitle: '6 绳三钉中段结', ropeCount: 6, targetCrossings: 28, minMoves: 11, moveLimit: 22, pegCount: 3, midGripCount: 2, lockedCount: 0, nestedChords: true },
+  { id: 3, name: '铁索盘龙阵', subtitle: '7 绳锚定迷结', ropeCount: 7, targetCrossings: 30, minMoves: 12, moveLimit: 24, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: true },
+  { id: 4, name: '四柱天罗网', subtitle: '7 绳四钉嵌套结', ropeCount: 7, targetCrossings: 34, minMoves: 13, moveLimit: 26, pegCount: 4, midGripCount: 2, lockedCount: 1, nestedChords: true },
+  { id: 5, name: '八弦交响结', subtitle: '8 绳多钉深缠', ropeCount: 8, targetCrossings: 38, minMoves: 14, moveLimit: 28, pegCount: 4, midGripCount: 3, lockedCount: 1, nestedChords: true },
+  { id: 6, name: '混沌终极线团', subtitle: '8 绳终极 Boss 结', ropeCount: 8, targetCrossings: 42, minMoves: 15, moveLimit: 30, pegCount: 4, midGripCount: 3, lockedCount: 1, nestedChords: true },
+];
+
+export const PAR_SPECS = [
+  { id: 1, name: '精算热身', ropeCount: 3, targetCrossings: 6, minMoves: 3, pegCount: 0, midGripCount: 0, lockedCount: 0, nestedChords: false },
+  { id: 2, name: '三线剪影', ropeCount: 3, targetCrossings: 8, minMoves: 4, pegCount: 1, midGripCount: 0, lockedCount: 0, nestedChords: false },
+  { id: 3, name: '四方合围', ropeCount: 4, targetCrossings: 10, minMoves: 5, pegCount: 1, midGripCount: 0, lockedCount: 0, nestedChords: false },
+  { id: 4, name: '双钉窄口', ropeCount: 4, targetCrossings: 12, minMoves: 6, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false },
+  { id: 5, name: '五彩交错', ropeCount: 5, targetCrossings: 14, minMoves: 7, pegCount: 2, midGripCount: 0, lockedCount: 0, nestedChords: false },
+  { id: 6, name: '中段精控', ropeCount: 5, targetCrossings: 16, minMoves: 8, pegCount: 2, midGripCount: 1, lockedCount: 0, nestedChords: false },
+  { id: 7, name: '六弦套叠', ropeCount: 6, targetCrossings: 20, minMoves: 9, pegCount: 2, midGripCount: 1, lockedCount: 0, nestedChords: true },
+  { id: 8, name: '铁索精算', ropeCount: 6, targetCrossings: 22, minMoves: 10, pegCount: 3, midGripCount: 2, lockedCount: 1, nestedChords: true },
+];
 
 function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
@@ -82,6 +116,19 @@ function sampleQuadBezier(p0, ctrl, p2, count) {
   return pts;
 }
 
+function sampleCubicArc(p0, c1, c2, p3, count) {
+  const pts = [];
+  for (let i = 0; i <= count; i++) {
+    const t = i / count;
+    const u = 1 - t;
+    pts.push({
+      x: u * u * u * p0.x + 3 * u * u * t * c1.x + 3 * u * t * t * c2.x + t * t * t * p3.x,
+      y: u * u * u * p0.y + 3 * u * u * t * c1.y + 3 * u * t * t * c2.y + t * t * t * p3.y,
+    });
+  }
+  return pts;
+}
+
 function isPointClearOfRopesAndPins(p, ropes, minDist) {
   for (let r = 0; r < ropes.length; r++) {
     const nodes = ropes[r].nodes;
@@ -94,11 +141,120 @@ function isPointClearOfRopesAndPins(p, ropes, minDist) {
   return true;
 }
 
+function sampleEllipticArc(cx, cy, rx, ry, a0, a1, count) {
+  const pts = [];
+  for (let i = 0; i <= count; i++) {
+    const t = i / count;
+    const a = a0 + (a1 - a0) * t;
+    pts.push({
+      x: clamp(cx + rx * Math.cos(a), BOARD_PAD + 6, BOARD_W - BOARD_PAD - 6),
+      y: clamp(cy + ry * Math.sin(a), BOARD_PAD + 6, BOARD_H - BOARD_PAD - 6),
+    });
+  }
+  return pts;
+}
+
+/**
+ * Place a set of ropes cleanly inside an angular arch [arcStart, arcEnd] using either
+ * side-by-side sectors OR strictly concentric non-crossing nested elliptical chords!
+ */
+function buildArchRopes({
+  count,
+  arcStart,
+  arcEnd,
+  cx,
+  cy,
+  rx,
+  ry,
+  startId,
+  segLen,
+  nested,
+  yClampMin,
+  yClampMax,
+}) {
+  const ropes = [];
+  const homeTargets = [];
+
+  if (nested && count >= 3) {
+    // Strictly concentric non-crossing nested chords:
+    // Rope 0 = outer elliptical arc (rOut = rx+24, ry+28) spanning [0.03 .. 0.97]
+    // Remaining (count - 1) ropes = inner arcs (rIn = rx-16, ry-20) cleanly inside [0.13 .. 0.87]
+    // Guaranteed 0 crossings by radial separation!
+    const totalSpan = arcEnd - arcStart;
+    const outerA0 = arcStart + 0.03 * totalSpan;
+    const outerA1 = arcStart + 0.97 * totalSpan;
+    const outerMid = (outerA0 + outerA1) * 0.5;
+    const outRx = rx + 24;
+    const outRy = ry + 26;
+    const outerNodes = sampleEllipticArc(cx, cy, outRx, outRy, outerA0, outerA1, ROPE_SEGMENTS).map((p) => ({
+      x: p.x,
+      y: clamp(p.y, yClampMin, yClampMax),
+    }));
+    const outerHome = { ...outerNodes[Math.floor(ROPE_SEGMENTS / 2)] };
+    ropes.push(createRope({
+      id: startId,
+      colorIndex: startId % 8,
+      nodes: outerNodes,
+      segLen: Math.max(segLen, 44),
+    }));
+    homeTargets.push(outerHome);
+
+    const innerCount = count - 1;
+    const innerStart = arcStart + 0.13 * totalSpan;
+    const innerEnd = arcStart + 0.87 * totalSpan;
+    const innerSpan = (innerEnd - innerStart) / innerCount;
+    const inRx = rx - 16;
+    const inRy = ry - 20;
+
+    for (let i = 0; i < innerCount; i++) {
+      const a0 = innerStart + (i + 0.08) * innerSpan;
+      const a1 = innerStart + (i + 0.92) * innerSpan;
+      const innerNodes = sampleEllipticArc(cx, cy, inRx, inRy, a0, a1, ROPE_SEGMENTS).map((p) => ({
+        x: p.x,
+        y: clamp(p.y, yClampMin + 14, yClampMax - 14),
+      }));
+      const home = { ...innerNodes[Math.floor(ROPE_SEGMENTS / 2)] };
+      const id = startId + 1 + i;
+      ropes.push(createRope({
+        id,
+        colorIndex: id % 8,
+        nodes: innerNodes,
+        segLen,
+      }));
+      homeTargets.push(home);
+    }
+    return { ropes, homeTargets };
+  }
+
+  // Standard perimeter sectors
+  const span = (arcEnd - arcStart) / count;
+  for (let i = 0; i < count; i++) {
+    const a0 = arcStart + (i + 0.09) * span;
+    const a1 = arcStart + (i + 0.91) * span;
+    const aM = (a0 + a1) * 0.5;
+    const p0 = { x: cx + rx * Math.cos(a0), y: cy + ry * Math.sin(a0) };
+    const p1 = { x: cx + rx * Math.cos(a1), y: cy + ry * Math.sin(a1) };
+    const home = {
+      x: clamp(cx + (rx + 20) * Math.cos(aM), BOARD_PAD + 8, BOARD_W - BOARD_PAD - 8),
+      y: clamp(cy + (ry + 20) * Math.sin(aM), yClampMin, yClampMax),
+    };
+    const id = startId + i;
+    ropes.push(createRope({
+      id,
+      colorIndex: id % 8,
+      nodes: sampleQuadBezier(p0, home, p1, ROPE_SEGMENTS),
+      segLen,
+    }));
+    homeTargets.push(home);
+  }
+  return { ropes, homeTargets };
+}
+
 function buildSolvedLayout(spec, rng) {
   const cx = BOARD_W * 0.5;
   const cy = BOARD_H * 0.5;
-  const rx = 136;
-  const ry = 186;
+  const rx = 122;
+  const ry = 170;
   const ropes = [];
   const homeTargets = [];
 
@@ -117,7 +273,7 @@ function buildSolvedLayout(spec, rng) {
       id: 0,
       colorIndex: 0,
       nodes: sampleQuadBezier(p0a, h0, p0b, ROPE_SEGMENTS),
-      segLen: 29,
+      segLen: 36,
     }));
     homeTargets.push({ x: h0.x, y: h0.y });
 
@@ -125,14 +281,14 @@ function buildSolvedLayout(spec, rng) {
       id: 1,
       colorIndex: 1,
       nodes: sampleQuadBezier(p1a, h1, p1b, ROPE_SEGMENTS),
-      segLen: 29,
+      segLen: 36,
     }));
     homeTargets.push({ x: h1.x, y: h1.y });
   } else if (spec.lockedCount > 0) {
     // Rope 0 is a horizontal/slightly tilted locked anchor rope across the center
-    const tilt = (rng() - 0.5) * 28;
-    const lp0 = { x: 46, y: cy - tilt };
-    const lp1 = { x: BOARD_W - 46, y: cy + tilt };
+    const tilt = (rng() - 0.5) * 24;
+    const lp0 = { x: 44, y: cy - tilt };
+    const lp1 = { x: BOARD_W - 44, y: cy + tilt };
     const lMid = { x: cx, y: cy };
     ropes.push(createRope({
       id: 0,
@@ -143,85 +299,104 @@ function buildSolvedLayout(spec, rng) {
     }));
     homeTargets.push(lMid);
 
-    // Remaining ropes split cleanly into top arch and bottom arch
     const rem = spec.ropeCount - 1;
     const topCount = Math.ceil(rem / 2);
     const botCount = rem - topCount;
-    const segLen = 30;
+    const segLen = 44;
 
-    let idCounter = 1;
-    // Top arch: angles from PI + 0.16 to 2*PI - 0.16
-    const topStart = Math.PI + 0.18;
-    const topEnd = Math.PI * 2 - 0.18;
-    const topSpan = (topEnd - topStart) / topCount;
-    for (let i = 0; i < topCount; i++) {
-      const a0 = topStart + (i + 0.10) * topSpan;
-      const a1 = topStart + (i + 0.90) * topSpan;
-      const aM = (a0 + a1) * 0.5;
-      const p0 = { x: cx + rx * Math.cos(a0), y: cy + ry * Math.sin(a0) };
-      const p1 = { x: cx + rx * Math.cos(a1), y: cy + ry * Math.sin(a1) };
-      const home = {
-        x: clamp(cx + (rx + 26) * Math.cos(aM), BOARD_PAD + 8, BOARD_W - BOARD_PAD - 8),
-        y: clamp(cy + (ry + 24) * Math.sin(aM), BOARD_PAD + 8, cy - 48),
-      };
-      ropes.push(createRope({
-        id: idCounter,
-        colorIndex: idCounter % 7,
-        nodes: sampleQuadBezier(p0, home, p1, ROPE_SEGMENTS),
-        segLen,
-        midGrip: false,
-      }));
-      homeTargets.push(home);
-      idCounter++;
-    }
+    const topBuilt = buildArchRopes({
+      count: topCount,
+      arcStart: Math.PI + 0.16,
+      arcEnd: Math.PI * 2 - 0.16,
+      cx,
+      cy,
+      rx,
+      ry,
+      startId: 1,
+      segLen,
+      nested: Boolean(spec.nestedChords),
+      yClampMin: BOARD_PAD + 6,
+      yClampMax: cy - 42,
+    });
+    ropes.push(...topBuilt.ropes);
+    homeTargets.push(...topBuilt.homeTargets);
 
-    // Bottom arch: angles from 0.18 to PI - 0.18
-    const botStart = 0.18;
-    const botEnd = Math.PI - 0.18;
-    const botSpan = (botEnd - botStart) / botCount;
-    for (let i = 0; i < botCount; i++) {
-      const a0 = botStart + (i + 0.10) * botSpan;
-      const a1 = botStart + (i + 0.90) * botSpan;
-      const aM = (a0 + a1) * 0.5;
-      const p0 = { x: cx + rx * Math.cos(a0), y: cy + ry * Math.sin(a0) };
-      const p1 = { x: cx + rx * Math.cos(a1), y: cy + ry * Math.sin(a1) };
-      const home = {
-        x: clamp(cx + (rx + 26) * Math.cos(aM), BOARD_PAD + 8, BOARD_W - BOARD_PAD - 8),
-        y: clamp(cy + (ry + 24) * Math.sin(aM), cy + 48, BOARD_H - BOARD_PAD - 8),
-      };
-      ropes.push(createRope({
-        id: idCounter,
-        colorIndex: idCounter % 7,
-        nodes: sampleQuadBezier(p0, home, p1, ROPE_SEGMENTS),
-        segLen,
-        midGrip: false,
-      }));
-      homeTargets.push(home);
-      idCounter++;
-    }
+    const botBuilt = buildArchRopes({
+      count: botCount,
+      arcStart: 0.16,
+      arcEnd: Math.PI - 0.16,
+      cx,
+      cy,
+      rx,
+      ry,
+      startId: 1 + topCount,
+      segLen,
+      nested: Boolean(spec.nestedChords),
+      yClampMin: cy + 42,
+      yClampMax: BOARD_H - BOARD_PAD - 6,
+    });
+    ropes.push(...botBuilt.ropes);
+    homeTargets.push(...botBuilt.homeTargets);
+  } else if (spec.nestedChords && spec.ropeCount >= 6) {
+    // Full-ellipse dual nested arches (top + bottom)
+    const topCount = Math.ceil(spec.ropeCount / 2);
+    const botCount = spec.ropeCount - topCount;
+    const segLen = 44;
+    const topBuilt = buildArchRopes({
+      count: topCount,
+      arcStart: Math.PI + 0.08,
+      arcEnd: Math.PI * 2 - 0.08,
+      cx,
+      cy,
+      rx,
+      ry,
+      startId: 0,
+      segLen,
+      nested: true,
+      yClampMin: BOARD_PAD + 6,
+      yClampMax: cy - 16,
+    });
+    ropes.push(...topBuilt.ropes);
+    homeTargets.push(...topBuilt.homeTargets);
+
+    const botBuilt = buildArchRopes({
+      count: botCount,
+      arcStart: 0.08,
+      arcEnd: Math.PI - 0.08,
+      cx,
+      cy,
+      rx,
+      ry,
+      startId: topCount,
+      segLen,
+      nested: true,
+      yClampMin: cy + 16,
+      yClampMax: BOARD_H - BOARD_PAD - 6,
+    });
+    ropes.push(...botBuilt.ropes);
+    homeTargets.push(...botBuilt.homeTargets);
   } else {
-    // Disjoint perimeter sectors around ellipse
+    // Disjoint perimeter sectors around inner ring leaving generous room for multi-loop braiding
     const N = spec.ropeCount;
-    const baseAngle = -Math.PI * 0.5 + (spec.id * 0.55) % (Math.PI * 2);
+    const baseAngle = -Math.PI * 0.5 + ((spec.id || 1) * 0.55) % (Math.PI * 2);
     const span = (Math.PI * 2) / N;
-    const segLen = 30;
+    const segLen = 44;
 
     for (let i = 0; i < N; i++) {
-      const a0 = baseAngle + (i + 0.11) * span;
-      const a1 = baseAngle + (i + 0.89) * span;
+      const a0 = baseAngle + (i + 0.09) * span;
+      const a1 = baseAngle + (i + 0.91) * span;
       const aM = (a0 + a1) * 0.5;
       const p0 = { x: cx + rx * Math.cos(a0), y: cy + ry * Math.sin(a0) };
       const p1 = { x: cx + rx * Math.cos(a1), y: cy + ry * Math.sin(a1) };
       const home = {
-        x: clamp(cx + (rx + 26) * Math.cos(aM), BOARD_PAD + 8, BOARD_W - BOARD_PAD - 8),
-        y: clamp(cy + (ry + 26) * Math.sin(aM), BOARD_PAD + 8, BOARD_H - BOARD_PAD - 8),
+        x: clamp(cx + (rx + 16) * Math.cos(aM), BOARD_PAD + 10, BOARD_W - BOARD_PAD - 10),
+        y: clamp(cy + (ry + 16) * Math.sin(aM), BOARD_PAD + 10, BOARD_H - BOARD_PAD - 10),
       };
       ropes.push(createRope({
         id: i,
-        colorIndex: i % 7,
+        colorIndex: i % 8,
         nodes: sampleQuadBezier(p0, home, p1, ROPE_SEGMENTS),
         segLen,
-        midGrip: false,
       }));
       homeTargets.push(home);
     }
@@ -229,14 +404,14 @@ function buildSolvedLayout(spec, rng) {
 
   // Assign midGrip to non-locked ropes deterministically
   let assignedMid = 0;
-  for (let i = 0; i < ropes.length && assignedMid < spec.midGripCount; i++) {
+  for (let i = 0; i < ropes.length && assignedMid < (spec.midGripCount || 0); i++) {
     const idx = (i * 2 + 1) % ropes.length;
     if (!ropes[idx].locked && !ropes[idx].midGrip) {
       ropes[idx].midGrip = true;
       assignedMid++;
     }
   }
-  for (let i = 0; i < ropes.length && assignedMid < spec.midGripCount; i++) {
+  for (let i = 0; i < ropes.length && assignedMid < (spec.midGripCount || 0); i++) {
     if (!ropes[i].locked && !ropes[i].midGrip) {
       ropes[i].midGrip = true;
       assignedMid++;
@@ -245,27 +420,27 @@ function buildSolvedLayout(spec, rng) {
 
   // Place obstacle pegs in central safe zone
   const pegs = [];
-  if (spec.pegCount > 0) {
+  if ((spec.pegCount || 0) > 0) {
     const pegCandidates = spec.lockedCount > 0
       ? [
-          { x: cx - 58, y: cy - 66 },
-          { x: cx + 58, y: cy + 66 },
-          { x: cx + 58, y: cy - 66 },
-          { x: cx - 58, y: cy + 66 },
-          { x: cx, y: cy - 82 },
-          { x: cx, y: cy + 82 },
+          { x: cx - 56, y: cy - 64 },
+          { x: cx + 56, y: cy + 64 },
+          { x: cx + 56, y: cy - 64 },
+          { x: cx - 56, y: cy + 64 },
+          { x: cx, y: cy - 80 },
+          { x: cx, y: cy + 80 },
         ]
       : [
           { x: cx, y: cy },
-          { x: cx - 54, y: cy - 52 },
-          { x: cx + 54, y: cy + 52 },
-          { x: cx + 54, y: cy - 52 },
-          { x: cx - 54, y: cy + 52 },
+          { x: cx - 54, y: cy - 54 },
+          { x: cx + 54, y: cy + 54 },
+          { x: cx + 54, y: cy - 54 },
+          { x: cx - 54, y: cy + 54 },
           { x: cx, y: cy - 78 },
           { x: cx, y: cy + 78 },
         ];
 
-    const startOffset = spec.pegCount === 1 ? 0 : (spec.id % 2 === 0 ? 1 : 0);
+    const startOffset = spec.pegCount === 1 ? 0 : ((spec.id || 1) % 2 === 0 ? 1 : 0);
     for (let c = 0; c < pegCandidates.length && pegs.length < spec.pegCount; c++) {
       const cand = pegCandidates[(c + startOffset) % pegCandidates.length];
       const jitterX = (rng() - 0.5) * 10;
@@ -275,8 +450,8 @@ function buildSolvedLayout(spec, rng) {
         y: Math.round(cand.y + jitterY),
         r: PEG_DEFAULT_RADIUS,
       };
-      const clearOfRopes = isPointClearOfRopesAndPins(p, ropes, p.r + PEG_CLEARANCE + 12);
-      const clearOfPegs = pegs.every((other) => dist(p, other) >= 52);
+      const clearOfRopes = isPointClearOfRopesAndPins(p, ropes, p.r + PEG_CLEARANCE + 11);
+      const clearOfPegs = pegs.every((other) => dist(p, other) >= 50);
       if (clearOfRopes && clearOfPegs) {
         pegs.push(p);
       }
@@ -314,6 +489,29 @@ function executePathDrag(ropes, ropeId, nodeIdx, waypoints, pegs) {
   return true;
 }
 
+function buildPegAvoidWaypoints(from, to, pegs) {
+  for (let i = 0; i < pegs.length; i++) {
+    const peg = pegs[i];
+    const info = pointToSegment(peg, from, to);
+    const minR = peg.r + PEG_CLEARANCE + 10;
+    if (info.dist < minR) {
+      const dx = to.x - from.x;
+      const dy = to.y - from.y;
+      const len = Math.hypot(dx, dy) || 1;
+      const nx = -dy / len;
+      const ny = dx / len;
+      const side = (info.x - peg.x) * nx + (info.y - peg.y) * ny >= 0 ? 1 : -1;
+      const detour = getSafePointOutsidePegs(
+        peg.x + nx * side * (minR + 14),
+        peg.y + ny * side * (minR + 14),
+        pegs
+      );
+      return [detour, to];
+    }
+  }
+  return [to];
+}
+
 /**
  * Verify a level's solutionMoves using the actual physics engine.
  */
@@ -341,6 +539,98 @@ export function verifyLevelSolution(level) {
   return { ok: true, startCrossings, endCrossings, movesUsed: level.solutionMoves.length };
 }
 
+/**
+ * Exhaustive solver proof: check whether ANY single drag on ANY draggable rope can clear
+ * all crossings to 0.
+ * Combines:
+ *  1) Graph-theoretic proof: if minVertexCoverSize(crossingGraph) >= 2, it is MATHEMATICALLY
+ *     impossible for any single-rope motion to eliminate all crossings (returns false immediately!).
+ *  2) Brute-force physical single-drag search across all draggable ropes × grabbable nodes × board targets.
+ */
+export function canClearInSingleDrag(level) {
+  const startCrossings = findCrossings(level.initialRopes);
+  if (startCrossings.length === 0) return true;
+
+  // Exact graph-theoretic proof: moving 1 rope can only remove edges incident to 1 vertex.
+  // If minimum vertex cover >= 2, NO single-rope drag to ANY curve in R^2 can clear crossings!
+  const vc = minVertexCoverSize(level.initialRopes, startCrossings);
+  if (vc >= 2) {
+    return false;
+  }
+
+  // Fallback physical brute-force single-drag search when VC === 1 (e.g. 2-rope levels)
+  const targetGrid = [
+    { x: 32, y: 240 },
+    { x: 328, y: 240 },
+    { x: 180, y: 36 },
+    { x: 180, y: 444 },
+    { x: 36, y: 50 },
+    { x: 324, y: 50 },
+    { x: 36, y: 430 },
+    { x: 324, y: 430 },
+    { x: 36, y: 140 },
+    { x: 36, y: 340 },
+    { x: 324, y: 140 },
+    { x: 324, y: 340 },
+  ];
+
+  for (const r of level.initialRopes) {
+    if (r.locked) continue;
+    const sampleNodes = r.midGrip ? [7, 10, 13] : [4, 7, 10, 13, 16];
+    const home = level.homeTargets && level.homeTargets[r.id];
+    const targets = home ? [home, ...targetGrid] : targetGrid;
+
+    for (const nodeIdx of sampleNodes) {
+      if (!isNodeGrabbable(r, nodeIdx)) continue;
+      for (const t of targets) {
+        const sim = cloneRopes(level.initialRopes);
+        const wps = buildPegAvoidWaypoints(sim[r.id].nodes[nodeIdx], t, level.pegs);
+        executePathDrag(sim, r.id, nodeIdx, wps, level.pegs);
+        if (countCrossings(sim) === 0) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Remove any strictly redundant move from a verified solution sequence so that
+ * every remaining move is genuinely necessary to reach 0 crossings.
+ */
+function pruneRedundantMoves(initialRopes, moves, pegs, minNeeded = 1) {
+  let current = moves.slice();
+  let i = 0;
+  while (i < current.length && current.length > 1) {
+    const sim = cloneRopes(initialRopes);
+    for (let j = 0; j < current.length; j++) {
+      if (j === i) continue;
+      executePathDrag(sim, current[j].ropeId, current[j].nodeIdx, current[j].waypoints, pegs);
+    }
+    if (countCrossings(sim) === 0) {
+      current.splice(i, 1);
+      if (current.length < minNeeded) return current;
+    } else {
+      i++;
+    }
+  }
+  const replay = cloneRopes(initialRopes);
+  const refined = [];
+  for (const mv of current) {
+    const rope = replay.find((r) => r.id === mv.ropeId);
+    const from = { x: rope.nodes[mv.nodeIdx].x, y: rope.nodes[mv.nodeIdx].y };
+    executePathDrag(replay, mv.ropeId, mv.nodeIdx, mv.waypoints, pegs);
+    refined.push({
+      ropeId: mv.ropeId,
+      nodeIdx: mv.nodeIdx,
+      from,
+      waypoints: mv.waypoints,
+    });
+  }
+  return refined;
+}
+
 function buildHandcraftedTutorial(spec, solved) {
   const ropes = cloneRopes(solved.ropes);
   const { pegs, homeTargets } = solved;
@@ -349,6 +639,7 @@ function buildHandcraftedTutorial(spec, solved) {
     // Level 1: 2 ropes, 2 crossings, 1 super-clear drag!
     const pullTarget = { x: 318, y: 240 };
     executePathDrag(ropes, 0, 10, [pullTarget], pegs);
+    assignBraidedWeaveZ(ropes);
     const solutionMoves = [
       { ropeId: 0, nodeIdx: 10, from: { ...ropes[0].nodes[10] }, waypoints: [{ x: homeTargets[0].x, y: homeTargets[0].y }] },
     ];
@@ -356,67 +647,75 @@ function buildHandcraftedTutorial(spec, solved) {
   }
 
   if (spec.id === 2) {
-    // Level 2: 2 ropes, 2 crossings, 2 moves (both pulled past center in opposite directions)
-    executePathDrag(ropes, 0, 10, [{ x: 256, y: 204 }], pegs);
-    executePathDrag(ropes, 1, 10, [{ x: 104, y: 276 }], pegs);
-    const solutionMoves = [
-      { ropeId: 1, nodeIdx: 10, from: { ...ropes[1].nodes[10] }, waypoints: [{ x: homeTargets[1].x, y: homeTargets[1].y }] },
-      { ropeId: 0, nodeIdx: 10, from: { ...ropes[0].nodes[10] }, waypoints: [{ x: homeTargets[0].x, y: homeTargets[0].y }] },
-    ];
-    return { ropes, solutionMoves };
+    // Level 2: 2 ropes, 4 crossings, 2 moves (both pulled past each other in S-weave)
+    executePathDrag(ropes, 0, 7, [{ x: 318, y: 170 }], pegs);
+    executePathDrag(ropes, 1, 13, [{ x: 42, y: 310 }], pegs);
+    assignBraidedWeaveZ(ropes);
+    const sim = cloneRopes(ropes);
+    const m1From = { ...sim[1].nodes[13] };
+    const m1To = { x: 316, y: 300 };
+    executePathDrag(sim, 1, 13, [m1To], pegs);
+    const m2From = { ...sim[0].nodes[7] };
+    const m2To = { x: 44, y: 180 };
+    executePathDrag(sim, 0, 7, [m2To], pegs);
+    if (countCrossings(sim) === 0) {
+      return {
+        ropes,
+        solutionMoves: [
+          { ropeId: 1, nodeIdx: 13, from: m1From, waypoints: [m1To] },
+          { ropeId: 0, nodeIdx: 7, from: m2From, waypoints: [m2To] },
+        ],
+      };
+    }
   }
 
   if (spec.id === 3) {
-    // Level 3: 2 ropes, 4 crossings, 2 moves (double-weave loops!)
-    executePathDrag(ropes, 0, 6, [{ x: 318, y: 170 }], pegs);
-    executePathDrag(ropes, 0, 14, [{ x: 318, y: 310 }], pegs);
-    const solutionMoves = [
-      { ropeId: 0, nodeIdx: 14, from: { ...ropes[0].nodes[14] }, waypoints: [{ x: 46, y: 300 }] },
-      { ropeId: 0, nodeIdx: 6, from: { ...ropes[0].nodes[6] }, waypoints: [{ x: 46, y: 180 }] },
-    ];
-    return { ropes, solutionMoves };
+    // Level 3: 2 ropes, 4 crossings, 2 moves (double-weave loops on same cord!)
+    executePathDrag(ropes, 0, 7, [{ x: 320, y: 165 }], pegs);
+    executePathDrag(ropes, 0, 13, [{ x: 320, y: 315 }], pegs);
+    assignBraidedWeaveZ(ropes);
+    const sim = cloneRopes(ropes);
+    const m1From = { ...sim[0].nodes[13] };
+    const m1To = { x: 44, y: 308 };
+    executePathDrag(sim, 0, 13, [m1To], pegs);
+    const m2From = { ...sim[0].nodes[7] };
+    const m2To = { x: 44, y: 172 };
+    executePathDrag(sim, 0, 7, [m2To], pegs);
+    if (countCrossings(sim) === 0) {
+      return {
+        ropes,
+        solutionMoves: [
+          { ropeId: 0, nodeIdx: 13, from: m1From, waypoints: [m1To] },
+          { ropeId: 0, nodeIdx: 7, from: m2From, waypoints: [m2To] },
+        ],
+      };
+    }
   }
 
   return null;
 }
 
-function buildPegAvoidWaypoints(from, to, pegs) {
-  // If straight segment from -> to intersects a peg, insert a clean detour waypoint around it
-  for (let i = 0; i < pegs.length; i++) {
-    const peg = pegs[i];
-    const info = pointToSegment(peg, from, to);
-    const minR = peg.r + PEG_CLEARANCE + 10;
-    if (info.dist < minR) {
-      const dx = to.x - from.x;
-      const dy = to.y - from.y;
-      const len = Math.hypot(dx, dy) || 1;
-      // Pick side away from peg center
-      const nx = -dy / len;
-      const ny = dx / len;
-      const side = (info.x - peg.x) * nx + (info.y - peg.y) * ny >= 0 ? 1 : -1;
-      const detour = getSafePointOutsidePegs(
-        peg.x + nx * side * (minR + 14),
-        peg.y + ny * side * (minR + 14),
-        pegs
-      );
-      return [detour, to];
-    }
-  }
-  return [to];
-}
-
-function generateTangledLevel(spec, seedKey) {
+/**
+ * Construct a genuinely tangled multi-step level with:
+ * - exact targetCrossings
+ * - alternating over/under weave z-layers
+ * - mutual multi-rope entanglement (minVertexCoverSize >= 2 for L4+/formal levels)
+ * - solver-verified irredundant solutionMoves (length >= minMoves and <= moveLimit)
+ * - single-drag impossibility proof (canClearInSingleDrag === false for minMoves >= 3)
+ */
+export function generateTangledLevel(spec, seedKey) {
   const cx = BOARD_W * 0.5;
   const cy = BOARD_H * 0.5;
-  const maxAttempts = 40;
+  const maxAttempts = 96;
+  const requireNonSingleDrag = spec.minMoves >= 3;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const rng = createRng(`${seedKey}:attempt:${attempt}`);
+    const rng = createRng(`${seedKey}:v2:attempt:${attempt}`);
     const solved = buildSolvedLayout(spec, rng);
     if (countCrossings(solved.ropes) !== 0) continue;
 
     // Handcrafted opening trilogy (Levels 1-3)
-    if (spec.id >= 1 && spec.id <= 3 && !spec.isDaily) {
+    if (spec.id >= 1 && spec.id <= 3 && !spec.isDaily && !spec.isBoss && !spec.isPar && !spec.isZen && !spec.isRush) {
       const built = buildHandcraftedTutorial(spec, solved);
       if (built) {
         const curC = countCrossings(built.ropes);
@@ -429,6 +728,7 @@ function generateTangledLevel(spec, seedKey) {
             initialRopes: built.ropes,
             homeTargets: solved.homeTargets,
             solutionMoves: built.solutionMoves,
+            vertexCoverSize: minVertexCoverSize(built.ropes, findCrossings(built.ropes)),
           };
           if (verifyLevelSolution(level).ok) {
             return level;
@@ -441,144 +741,190 @@ function generateTangledLevel(spec, seedKey) {
     const { pegs, homeTargets } = solved;
     const draggableIds = workRopes.filter((r) => !r.locked).map((r) => r.id);
     const appliedOps = [];
-    const ropePullCount = new Map(draggableIds.map((id) => [id, 0]));
 
-    const maxSteps = Math.max(spec.minMoves * 2, 16);
-
-    for (let step = 0; step < maxSteps; step++) {
-      const curCrossings = countCrossings(workRopes);
-      if (curCrossings === spec.targetCrossings) break;
-      if (curCrossings > spec.targetCrossings) break;
-
-      const remaining = spec.targetCrossings - curCrossings;
-
-      // Prefer ropes with fewer pulls so tangles distribute evenly across all ropes
-      const sortedIds = [...draggableIds].sort((a, b) => {
-        const diff = ropePullCount.get(a) - ropePullCount.get(b);
-        return diff !== 0 ? diff : (rng() - 0.5);
-      });
-      const ropeId = sortedIds[step % Math.min(2, sortedIds.length)];
+    const applyDirectOp = (ropeId, nodeIdx, dest) => {
       const rope = workRopes.find((r) => r.id === ropeId);
-      const { minIdx, maxIdx } = rope.midGrip
-        ? getMidGripRange(rope.nodes.length)
-        : { minIdx: 5, maxIdx: 15 };
+      if (!rope || !isNodeGrabbable(rope, nodeIdx)) return false;
+      const target = getSafePointOutsidePegs(dest.x, dest.y, pegs);
+      const wps = buildPegAvoidWaypoints(rope.nodes[nodeIdx], target, pegs);
+      const origin = { x: rope.nodes[nodeIdx].x, y: rope.nodes[nodeIdx].y };
+      executePathDrag(workRopes, ropeId, nodeIdx, wps, pegs);
+      appliedOps.push({
+        ropeId,
+        nodeIdx,
+        origin,
+        solvedHome: {
+          x: solved.ropes[ropeId].nodes[nodeIdx].x,
+          y: solved.ropes[ropeId].nodes[nodeIdx].y,
+        },
+        waypoints: wps,
+        target,
+      });
+      return true;
+    };
 
-      const pullCount = ropePullCount.get(ropeId);
-      const nodePalette = rope.midGrip
-        ? [10, 8, 12]
-        : pullCount === 0
-          ? [10, 8, 12]
-          : [6, 14, 7, 13, 10];
-      const nodeIdx = clamp(
-        nodePalette[Math.floor(rng() * nodePalette.length)],
-        minIdx,
-        maxIdx
-      );
+    const span = (Math.PI * 2) / Math.max(3, spec.ropeCount);
+    const shuffledIds = [...draggableIds].sort(() => rng() - 0.5);
 
-      const home = homeTargets[ropeId];
-      const dirX = cx - home.x;
-      const dirY = cy - home.y;
-      const dirLen = Math.hypot(dirX, dirY) || 1;
-      const ux = dirX / dirLen;
-      const uy = dirY / dirLen;
-      const px = -uy;
-      const py = ux;
+    // Stage 1: Build the multi-loop pretzel foundation (core node 10 -> center, then left/right ears!)
+    // This structurally guarantees high irredundant unwind move counts (3..18+ moves) & VC >= 2.
+    for (const rid of shuffledIds) {
+      const h = homeTargets[rid];
+      const ang = Math.atan2(h.y - cy, h.x - cx);
+      const opp = ang + Math.PI + (rng() - 0.5) * 0.45;
+      const deepScale = spec.minMoves >= 9 ? 1.2 : 1.0;
+      const coreDistX = (40 + rng() * 24) * deepScale;
+      const coreDistY = (spec.lockedCount > 0 ? 64 + rng() * 26 : (48 + rng() * 28) * deepScale);
+      applyDirectOp(rid, 10, {
+        x: cx + coreDistX * Math.cos(opp),
+        y: cy + coreDistY * Math.sin(opp),
+      });
+    }
 
-      // Build targeted candidates: shallow neighbor-crosses + mid-board + deep crosses
-      const candidates = [];
-
-      // 1) Precision targets just past another rope's midpoint (great for exact +2/+4 steps!)
-      for (let oi = 0; oi < workRopes.length; oi++) {
-        const other = workRopes[oi];
-        if (other.id === ropeId) continue;
-        const om = other.nodes[10];
-        const vdx = om.x - home.x;
-        const vdy = om.y - home.y;
-        const vLen = Math.hypot(vdx, vdy) || 1;
-        const overshoot = remaining <= 2 ? 26 : 48 + rng() * 45;
-        candidates.push(
-          getSafePointOutsidePegs(
-            om.x + (vdx / vLen) * overshoot + (rng() - 0.5) * 32,
-            om.y + (vdy / vLen) * overshoot + (rng() - 0.5) * 32,
-            pegs
-          )
-        );
+    for (const rid of shuffledIds) {
+      const rope = workRopes.find((r) => r.id === rid);
+      const h = homeTargets[rid];
+      const ang = Math.atan2(h.y - cy, h.x - cx);
+      const leftNode = rope.midGrip ? 6 : 5;
+      const rightNode = rope.midGrip ? 14 : 15;
+      const earSweep = spec.minMoves >= 9 ? 1.08 + (attempt % 3) * 0.05 : 0.92;
+      const aL = ang - span * (earSweep + rng() * 0.18);
+      const aR = ang + span * (earSweep + rng() * 0.18);
+      let lDest = { x: cx + 132 * Math.cos(aL), y: cy + 178 * Math.sin(aL) };
+      let rDest = { x: cx + 132 * Math.cos(aR), y: cy + 178 * Math.sin(aR) };
+      if (spec.lockedCount > 0 && !spec.nestedChords) {
+        // Vary dipY smoothly across attempts so ears clear pegs & anchor cleanly on any peg layout
+        const dipOffset = 64 + (attempt % 4) * 14 + rng() * 16;
+        if (Math.abs(lDest.y - cy) < 58) {
+          lDest = { x: clamp(cx - 94 + (rng() - 0.5) * 44, BOARD_PAD + 14, BOARD_W - BOARD_PAD - 14), y: h.y < cy ? cy + dipOffset : cy - dipOffset };
+        }
+        if (Math.abs(rDest.y - cy) < 58) {
+          rDest = { x: clamp(cx + 94 + (rng() - 0.5) * 44, BOARD_PAD + 14, BOARD_W - BOARD_PAD - 14), y: h.y < cy ? cy + dipOffset : cy - dipOffset };
+        }
       }
+      applyDirectOp(rid, leftNode, lDest);
+      applyDirectOp(rid, rightNode, rDest);
+    }
 
-      // 2) Radial sweeps across the board
-      const sweepDepths = remaining <= 2 ? [90, 140, 195] : [140, 210, 275, 315];
-      for (let d = 0; d < sweepDepths.length; d++) {
-        const depth = sweepDepths[d] + (rng() - 0.5) * 35;
-        const lateral = (rng() - 0.5) * 210;
-        candidates.push(
-          getSafePointOutsidePegs(
-            home.x + ux * depth + px * lateral,
-            home.y + uy * depth + py * lateral,
-            pegs
-          )
-        );
-      }
+    // Stage 2: Calibrate crossing count precisely to spec.targetCrossings (up or down!)
+    for (let step = 0; step < 52; step++) {
+      const curC = countCrossings(workRopes);
+      if (curC === spec.targetCrossings) break;
 
-      let bestCand = null;
-      const movesLeft = Math.max(1, spec.minMoves - appliedOps.length);
-      const idealDelta = remaining / movesLeft;
+      const rid = draggableIds[(step + attempt) % draggableIds.length];
+      const rope = workRopes.find((r) => r.id === rid);
+      const slots = rope.midGrip ? [10, 8, 12, 6, 14] : [10, 8, 12, 6, 14, 5, 15];
+      const nodeIdx = slots[Math.floor(rng() * slots.length)];
+      const h = homeTargets[rid];
 
-      for (let c = 0; c < candidates.length; c++) {
-        const target = candidates[c];
-        const waypoints = buildPegAvoidWaypoints(rope.nodes[nodeIdx], target, pegs);
+      if (curC < spec.targetCrossings) {
+        const remaining = spec.targetCrossings - curC;
+        const ang = Math.atan2(h.y - cy, h.x - cx) + Math.PI + (rng() - 0.5) * 1.6;
+        const candidateTargets = [];
+        const radii = remaining <= 2 ? [30, 55, 85] : [45, 78, 112, 138];
+        for (let ri = 0; ri < radii.length; ri++) {
+          const r = radii[ri];
+          candidateTargets.push(getSafePointOutsidePegs(cx + r * Math.cos(ang), cy + r * 1.28 * Math.sin(ang), pegs));
+        }
+        // Also target just past another rope for surgical +2 increments!
+        const other = workRopes[(rid + 1 + Math.floor(rng() * (workRopes.length - 1))) % workRopes.length];
+        if (other && other.id !== rid) {
+          const om = other.nodes[10];
+          const vdx = om.x - h.x;
+          const vdy = om.y - h.y;
+          const vLen = Math.hypot(vdx, vdy) || 1;
+          candidateTargets.push(getSafePointOutsidePegs(om.x + (vdx / vLen) * 26, om.y + (vdy / vLen) * 26, pegs));
+        }
 
-        const trial = cloneRopes(workRopes);
-        executePathDrag(trial, ropeId, nodeIdx, waypoints, pegs);
-        const newC = countCrossings(trial);
-        const delta = newC - curCrossings;
-
-        if (delta <= 0 || newC > spec.targetCrossings) continue;
-
-        const score = Math.abs(delta - idealDelta) + (newC === spec.targetCrossings ? -2.0 : 0);
-        if (!bestCand || score < bestCand.score) {
-          bestCand = {
-            score,
-            trial,
-            newC,
-            op: {
-              ropeId,
-              nodeIdx,
-              origin: { x: rope.nodes[nodeIdx].x, y: rope.nodes[nodeIdx].y },
-              solvedHome: {
-                x: solved.ropes[ropeId].nodes[nodeIdx].x,
-                y: solved.ropes[ropeId].nodes[nodeIdx].y,
-              },
-              waypoints,
-              target,
+        let best = null;
+        for (let ci = 0; ci < candidateTargets.length; ci++) {
+          const target = candidateTargets[ci];
+          const wps = buildPegAvoidWaypoints(rope.nodes[nodeIdx], target, pegs);
+          const trial = cloneRopes(workRopes);
+          executePathDrag(trial, rid, nodeIdx, wps, pegs);
+          const nc = countCrossings(trial);
+          if (nc > curC && nc <= spec.targetCrossings) {
+            const score = (spec.targetCrossings - nc) + (nc === spec.targetCrossings ? -5 : 0);
+            if (!best || score < best.score) {
+              best = { score, trial, nc, target, wps };
+            }
+          }
+        }
+        if (best) {
+          const origin = { x: rope.nodes[nodeIdx].x, y: rope.nodes[nodeIdx].y };
+          for (let k = 0; k < workRopes.length; k++) workRopes[k] = best.trial[k];
+          appliedOps.push({
+            ropeId: rid,
+            nodeIdx,
+            origin,
+            solvedHome: {
+              x: solved.ropes[rid].nodes[nodeIdx].x,
+              y: solved.ropes[rid].nodes[nodeIdx].y,
             },
-          };
-          // Short-circuit immediately if we hit exact target!
-          if (newC === spec.targetCrossings) break;
+            waypoints: best.wps,
+            target: best.target,
+          });
         }
-      }
-
-      if (bestCand) {
-        for (let r = 0; r < workRopes.length; r++) {
-          workRopes[r] = bestCand.trial[r];
+      } else {
+        // Gently ease a node slightly back toward solvedHome to trim excess crossings cleanly
+        const solvedPt = solved.ropes[rid].nodes[nodeIdx];
+        const currPt = rope.nodes[nodeIdx];
+        let best = null;
+        for (const alpha of [0.25, 0.5, 0.75, 1.0]) {
+          const target = getSafePointOutsidePegs(
+            currPt.x + (solvedPt.x - currPt.x) * alpha,
+            currPt.y + (solvedPt.y - currPt.y) * alpha,
+            pegs
+          );
+          const wps = buildPegAvoidWaypoints(currPt, target, pegs);
+          const trial = cloneRopes(workRopes);
+          executePathDrag(trial, rid, nodeIdx, wps, pegs);
+          const nc = countCrossings(trial);
+          if (nc < curC && nc >= spec.targetCrossings) {
+            const score = (nc - spec.targetCrossings) + (nc === spec.targetCrossings ? -5 : 0);
+            if (!best || score < best.score) {
+              best = { score, trial, nc, target, wps };
+            }
+          }
         }
-        appliedOps.push(bestCand.op);
-        ropePullCount.set(ropeId, ropePullCount.get(ropeId) + 1);
+        if (best) {
+          const origin = { x: currPt.x, y: currPt.y };
+          for (let k = 0; k < workRopes.length; k++) workRopes[k] = best.trial[k];
+          appliedOps.push({
+            ropeId: rid,
+            nodeIdx,
+            origin,
+            solvedHome: { x: solvedPt.x, y: solvedPt.y },
+            waypoints: best.wps,
+            target: best.target,
+          });
+        }
       }
     }
 
     const finalC = countCrossings(workRopes);
     if (finalC !== spec.targetCrossings) continue;
 
-    // Construct verified solution moves (unwind in reverse order, respecting move budget)
-    let solutionMoves = [];
+    // Assign genuine alternating over/under braided elevation z!
+    assignBraidedWeaveZ(workRopes);
+
+    // Check mutual entanglement vertex cover for formal levels (guarantees single-drag impossibility!)
+    const finalCrossings = findCrossings(workRopes);
+    const vcSize = minVertexCoverSize(workRopes, finalCrossings);
+    if (requireNonSingleDrag && vcSize < 2) continue;
+
+    // Construct verified unwind solution moves (strict reverse of appliedOps + clean finish)
+    const rawSolutionMoves = [];
     const simRopes = cloneRopes(workRopes);
 
     for (let i = appliedOps.length - 1; i >= 0 && countCrossings(simRopes) > 0; i--) {
       const op = appliedOps[i];
       const curPos = { ...simRopes[op.ropeId].nodes[op.nodeIdx] };
-      const backWaypoints = buildPegAvoidWaypoints(curPos, op.solvedHome, pegs);
+      const backWaypoints = op.waypoints.length > 1
+        ? [op.waypoints[0], op.solvedHome]
+        : buildPegAvoidWaypoints(curPos, op.solvedHome, pegs);
       executePathDrag(simRopes, op.ropeId, op.nodeIdx, backWaypoints, pegs);
-      solutionMoves.push({
+      rawSolutionMoves.push({
         ropeId: op.ropeId,
         nodeIdx: op.nodeIdx,
         from: curPos,
@@ -586,73 +932,82 @@ function generateTangledLevel(spec, seedKey) {
       });
     }
 
-    // If any residual crossings remain, pull remaining tangled ropes straight to home
     if (countCrossings(simRopes) > 0) {
-      for (let i = 0; i < draggableIds.length && countCrossings(simRopes) > 0; i++) {
-        const rid = draggableIds[i];
-        const curPos = { ...simRopes[rid].nodes[10] };
-        const backWaypoints = buildPegAvoidWaypoints(curPos, homeTargets[rid], pegs);
-        executePathDrag(simRopes, rid, 10, backWaypoints, pegs);
-        solutionMoves.push({
-          ropeId: rid,
-          nodeIdx: 10,
-          from: curPos,
-          waypoints: backWaypoints,
-        });
+      // Sweep remaining tangled ropes back across [6, 14, 10] to cleanly unhook around pegs
+      for (const slot of [6, 14, 10]) {
+        for (let i = 0; i < draggableIds.length && countCrossings(simRopes) > 0; i++) {
+          const rid = draggableIds[i];
+          const curPos = { ...simRopes[rid].nodes[slot] };
+          const homePt = solved.ropes[rid].nodes[slot];
+          const backWaypoints = buildPegAvoidWaypoints(curPos, homePt, pegs);
+          executePathDrag(simRopes, rid, slot, backWaypoints, pegs);
+          rawSolutionMoves.push({
+            ropeId: rid,
+            nodeIdx: slot,
+            from: curPos,
+            waypoints: backWaypoints,
+          });
+        }
       }
     }
 
     if (countCrossings(simRopes) !== 0) continue;
 
-    // Compact if solutionMoves exceeded spec.minMoves
-    if (solutionMoves.length > spec.minMoves) {
-      const uniqueRopes = [];
-      for (let i = appliedOps.length - 1; i >= 0; i--) {
-        if (!uniqueRopes.includes(appliedOps[i].ropeId)) {
-          uniqueRopes.push(appliedOps[i].ropeId);
-        }
-      }
-      const compactSim = cloneRopes(workRopes);
-      const compactMoves = [];
-      for (let i = 0; i < uniqueRopes.length && countCrossings(compactSim) > 0; i++) {
-        const rid = uniqueRopes[i];
-        const curPos = { ...compactSim[rid].nodes[10] };
-        const backWaypoints = buildPegAvoidWaypoints(curPos, homeTargets[rid], pegs);
-        executePathDrag(compactSim, rid, 10, backWaypoints, pegs);
-        compactMoves.push({
-          ropeId: rid,
-          nodeIdx: 10,
-          from: curPos,
-          waypoints: backWaypoints,
-        });
-      }
-      if (countCrossings(compactSim) === 0 && compactMoves.length <= spec.minMoves) {
-        solutionMoves = compactMoves;
-      } else {
-        continue;
-      }
+    // Prune any redundant no-op move so every remaining move is strictly needed!
+    const solutionMoves = pruneRedundantMoves(workRopes, rawSolutionMoves, pegs, spec.minMoves);
+
+    // Enforce minMoves lower bound & moveLimit budget!
+    if (solutionMoves.length < spec.minMoves) continue;
+    const effectiveMoveLimit = spec.moveLimit !== null && spec.moveLimit !== undefined
+      ? Math.max(spec.moveLimit, solutionMoves.length + 2)
+      : null;
+    if (spec.moveLimit !== null && spec.moveLimit !== undefined && solutionMoves.length > spec.moveLimit) {
+      continue;
     }
 
     const level = {
       ...spec,
+      moveLimit: spec.moveLimit !== undefined ? spec.moveLimit : effectiveMoveLimit,
       initialCrossings: finalC,
       pegs,
       solvedRopes: solved.ropes,
       initialRopes: workRopes,
       homeTargets,
       solutionMoves,
+      verifiedMovesCount: solutionMoves.length,
+      vertexCoverSize: vcSize,
+      knotSummary: detectKnotClusters(workRopes, finalCrossings),
     };
 
     const check = verifyLevelSolution(level);
-    if (check.ok) {
-      return level;
+    if (!check.ok) continue;
+
+    if (requireNonSingleDrag && canClearInSingleDrag(level)) {
+      continue;
     }
+
+    return level;
   }
 
   throw new Error(`Failed to generate verified level ${spec.id} (${seedKey})`);
 }
 
 const levelCache = new Map();
+
+function cloneCachedLevel(cached) {
+  return {
+    ...cached,
+    initialRopes: cloneRopes(cached.initialRopes),
+    solvedRopes: cloneRopes(cached.solvedRopes),
+    pegs: cached.pegs.map((p) => ({ ...p })),
+    homeTargets: cached.homeTargets.map((h) => ({ ...h })),
+    solutionMoves: cached.solutionMoves.map((m) => ({
+      ...m,
+      from: { ...m.from },
+      waypoints: m.waypoints.map((w) => ({ ...w })),
+    })),
+  };
+}
 
 export function getLevelSpec(levelId) {
   const id = Math.max(1, Math.min(TOTAL_LEVELS, Math.floor(Number(levelId) || 1)));
@@ -661,34 +1016,27 @@ export function getLevelSpec(levelId) {
 
 export function generateLevel(levelId) {
   const spec = getLevelSpec(levelId);
-  const cacheKey = `level:${spec.id}`;
+  const cacheKey = `classic:${spec.id}`;
   if (levelCache.has(cacheKey)) {
-    const cached = levelCache.get(cacheKey);
-    return {
-      ...cached,
-      initialRopes: cloneRopes(cached.initialRopes),
-      solvedRopes: cloneRopes(cached.solvedRopes),
-      pegs: cached.pegs.map((p) => ({ ...p })),
-      solutionMoves: cached.solutionMoves.map((m) => ({
-        ...m,
-        from: { ...m.from },
-        waypoints: m.waypoints.map((w) => ({ ...w })),
-      })),
-    };
+    return cloneCachedLevel(levelCache.get(cacheKey));
   }
-  const built = generateTangledLevel(spec, `untangle-v1-L${spec.id}`);
+  const built = generateTangledLevel(spec, `untangle-v2-L${spec.id}`);
   levelCache.set(cacheKey, built);
-  return generateLevel(spec.id);
+  return cloneCachedLevel(built);
 }
 
 /**
  * Offline deterministic Daily Challenge level generator keyed by YYYY-MM-DD.
  */
 export function generateDailyLevel(dateKey = formatLocalDateKey()) {
-  const seedNum = hashString(`untangle-daily-v1:${dateKey}`);
+  const cacheKey = `daily:${dateKey}`;
+  if (levelCache.has(cacheKey)) {
+    return cloneCachedLevel(levelCache.get(cacheKey));
+  }
+  const seedNum = hashString(`untangle-daily-v2:${dateKey}`);
   const rng = createRng(seedNum);
   const ropeCount = rng() < 0.5 ? 4 : 5;
-  const targetCrossings = ropeCount === 4 ? 10 : 14;
+  const targetCrossings = ropeCount === 4 ? 14 : 18;
   const minMoves = ropeCount === 4 ? 6 : 8;
   const pegCount = rng() < 0.5 ? 1 : 2;
   const midGripCount = rng() < 0.45 ? 1 : 0;
@@ -696,6 +1044,7 @@ export function generateDailyLevel(dateKey = formatLocalDateKey()) {
   const dailySpec = {
     id: 0,
     isDaily: true,
+    mode: 'daily',
     dailyDate: dateKey,
     dailySeed: seedNum,
     chapter: 0,
@@ -703,16 +1052,132 @@ export function generateDailyLevel(dateKey = formatLocalDateKey()) {
     ropeCount,
     targetCrossings,
     minMoves,
-    moveLimit: minMoves + 6,
+    moveLimit: minMoves + 8,
     pegCount,
     midGripCount,
     lockedCount: 0,
+    nestedChords: false,
     newMechanic: null,
-    estimatedWinRate: '70%',
+    estimatedWinRate: '65%',
     hookTrigger: '每日唯一种子 + 打卡连胜',
   };
 
-  return generateTangledLevel(dailySpec, `untangle-daily-v1:${dateKey}`);
+  const built = generateTangledLevel(dailySpec, `untangle-daily-v2:${dateKey}`);
+  levelCache.set(cacheKey, built);
+  return cloneCachedLevel(built);
+}
+
+/**
+ * Generate curated Boss Tangle Raid stage (1..6).
+ */
+export function generateBossLevel(bossId = 1) {
+  const idx = Math.max(1, Math.min(BOSS_SPECS.length, Math.floor(Number(bossId) || 1)));
+  const cacheKey = `boss:${idx}`;
+  if (levelCache.has(cacheKey)) {
+    return cloneCachedLevel(levelCache.get(cacheKey));
+  }
+  const base = BOSS_SPECS[idx - 1];
+  const spec = {
+    ...base,
+    isBoss: true,
+    bossId: idx,
+    mode: 'boss',
+    chapter: 0,
+    newMechanic: null,
+  };
+  const built = generateTangledLevel(spec, `untangle-boss-v2-B${idx}`);
+  levelCache.set(cacheKey, built);
+  return cloneCachedLevel(built);
+}
+
+/**
+ * Generate tight-Par Challenge stage (1..8): moveLimit = solutionMoves.length + 2.
+ */
+export function generateParLevel(stageId = 1) {
+  const idx = Math.max(1, Math.min(PAR_SPECS.length, Math.floor(Number(stageId) || 1)));
+  const cacheKey = `par:${idx}`;
+  if (levelCache.has(cacheKey)) {
+    return cloneCachedLevel(levelCache.get(cacheKey));
+  }
+  const base = PAR_SPECS[idx - 1];
+  const spec = {
+    ...base,
+    isPar: true,
+    parStageId: idx,
+    mode: 'par_challenge',
+    chapter: 0,
+    moveLimit: null,
+    newMechanic: null,
+  };
+  const built = generateTangledLevel(spec, `untangle-par-v2-P${idx}`);
+  // Strict Par budget: gold = parMoves, silver = parMoves+1, bronze/limit = parMoves+2
+  const parMoves = built.solutionMoves.length;
+  built.parMoves = parMoves;
+  built.moveLimit = parMoves + 2;
+  levelCache.set(cacheKey, built);
+  return cloneCachedLevel(built);
+}
+
+/**
+ * Generate Timed Rush arcade stage (escalates smoothly as player clears stages 1, 2, 3...).
+ */
+export function generateTimeRushLevel(stageIndex = 1, runSeed = 1) {
+  const idx = Math.max(1, Math.floor(Number(stageIndex) || 1));
+  const ropeCount = idx <= 1 ? 3 : idx <= 3 ? 4 : idx <= 5 ? 5 : 6;
+  const targetCrossings = Math.min(24, 6 + (idx - 1) * 2);
+  const minMoves = Math.min(10, 3 + Math.floor((idx - 1) * 0.9));
+  const pegCount = idx <= 2 ? 0 : idx <= 4 ? 1 : 2;
+
+  const spec = {
+    id: idx,
+    isRush: true,
+    rushStage: idx,
+    mode: 'time_rush',
+    chapter: 0,
+    name: `冲刺第 ${idx} 局`,
+    ropeCount,
+    targetCrossings,
+    minMoves,
+    moveLimit: null,
+    pegCount,
+    midGripCount: 0,
+    lockedCount: 0,
+    nestedChords: idx >= 6,
+    newMechanic: null,
+  };
+  return generateTangledLevel(spec, `untangle-rush-v2-R${runSeed}-S${idx}`);
+}
+
+/**
+ * Generate relaxing Zen Mode stage (tier: 'calm' | 'flow' | 'deep').
+ */
+export function generateZenLevel(tier = 'flow', stageIndex = 1) {
+  const idx = Math.max(1, Math.floor(Number(stageIndex) || 1));
+  const presets = {
+    calm: { label: '轻柔', ropeCount: 3, targetCrossings: 8, minMoves: 3, pegCount: 0, nestedChords: false },
+    flow: { label: '沉浸', ropeCount: 5, targetCrossings: 16, minMoves: 7, pegCount: 1, nestedChords: false },
+    deep: { label: '冥想', ropeCount: 6, targetCrossings: 22, minMoves: 9, pegCount: 2, nestedChords: true },
+  };
+  const cfg = presets[tier] || presets.flow;
+  const spec = {
+    id: idx,
+    isZen: true,
+    zenTier: tier in presets ? tier : 'flow',
+    zenStage: idx,
+    mode: 'zen',
+    chapter: 0,
+    name: `禅意 · ${cfg.label} #${idx}`,
+    ropeCount: cfg.ropeCount,
+    targetCrossings: cfg.targetCrossings,
+    minMoves: cfg.minMoves,
+    moveLimit: null,
+    pegCount: cfg.pegCount,
+    midGripCount: 0,
+    lockedCount: 0,
+    nestedChords: cfg.nestedChords,
+    newMechanic: null,
+  };
+  return generateTangledLevel(spec, `untangle-zen-v2-${spec.zenTier}-${idx}`);
 }
 
 export function getAllLevelsSummary() {

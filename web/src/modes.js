@@ -1,0 +1,319 @@
+// Multi-mode rules engine, scoring, hint economy, Boss phases & Timed Rush timer (zero DOM deps)
+
+import { GAME_MODES, HINT_CONFIG } from './constants.js';
+import {
+  generateLevel,
+  generateDailyLevel,
+  generateBossLevel,
+  generateParLevel,
+  generateTimeRushLevel,
+  generateZenLevel,
+} from './levels.js';
+
+export function computeStarRating(level, moves, elapsedMs, hintsUsed = 0, starCap = 3) {
+  const safeMoves = Math.max(1, moves);
+  const elapsedSec = Math.max(0, elapsedMs / 1000);
+  const baseMin = Math.max(1, level.solutionMoves ? level.solutionMoves.length : (level.minMoves || 1));
+
+  const par3Moves = level.id === 1 ? 2 : baseMin + 1;
+  const par3Sec = Math.max(25, baseMin * 10 + 14);
+  const par2Moves = Math.ceil(baseMin * 1.55) + 2;
+
+  let stars = 1;
+  if (safeMoves <= par3Moves && elapsedSec <= par3Sec && hintsUsed === 0) {
+    stars = 3;
+  } else if (safeMoves <= par2Moves) {
+    stars = 2;
+  }
+
+  return Math.max(1, Math.min(starCap, stars));
+}
+
+export function generateLevelForMode(modeId, options = {}) {
+  switch (modeId) {
+    case 'par_challenge':
+      return generateParLevel(options.stageId || 1);
+    case 'time_rush':
+      return generateTimeRushLevel(options.stageIndex || 1, options.runSeed || 1);
+    case 'boss':
+      return generateBossLevel(options.bossId || 1);
+    case 'zen':
+      return generateZenLevel(options.zenTier || 'flow', options.stageIndex || 1);
+    case 'daily':
+      return generateDailyLevel(options.dateKey);
+    case 'classic':
+    default:
+      return generateLevel(options.levelId || 1);
+  }
+}
+
+export function getInitialHints(modeId, level) {
+  if (modeId === 'zen') return Infinity;
+  if (modeId === 'classic' && level && level.id >= 1 && level.id <= 3) return Infinity;
+  if (modeId === 'par_challenge') return HINT_CONFIG.parCharges;
+  if (modeId === 'time_rush') return HINT_CONFIG.rushCharges;
+  if (modeId === 'boss') return HINT_CONFIG.bossCharges;
+  if (modeId === 'daily') return HINT_CONFIG.dailyCharges;
+  return HINT_CONFIG.classicCharges;
+}
+
+export function isPenaltyEnabledFor(modeId, level) {
+  if (modeId === 'zen') return false;
+  if (modeId === 'classic' && level && level.id >= 1 && level.id <= 3) return false;
+  return true;
+}
+
+export function createModeSession(modeId, level, options = {}) {
+  const modeCfg = GAME_MODES[modeId] || GAME_MODES.classic;
+  const isTutorial = modeId === 'classic' && level && level.id >= 1 && level.id <= 3;
+  const timeLimitSec = modeId === 'time_rush'
+    ? Math.max(3, Number(options.timeLimitSec) || modeCfg.defaultTimeSec || 90)
+    : null;
+
+  return {
+    modeId,
+    level,
+    isTutorial,
+    penaltyEnabled: isPenaltyEnabledFor(modeId, level),
+    moveLimit: level && level.moveLimit !== undefined ? level.moveLimit : null,
+    moves: 0,
+    penaltyMovesTotal: 0,
+    combo: 0,
+    maxCombo: 0,
+    score: options.carryScore || 0,
+    rushStagesCleared: options.rushStagesCleared || 0,
+    rushRunSeed: options.runSeed || 1,
+    timeLimitSec,
+    timeRemainingSec: options.carryTimeSec !== undefined ? options.carryTimeSec : timeLimitSec,
+    hintsRemaining: getInitialHints(modeId, level),
+    hintsUsed: 0,
+    hintCooldownUntilMs: 0,
+    starCap: 3,
+    wasDeadKnot: false,
+    hadDeadKnot: false,
+    knotState: 'loose',
+    tension: level && level.knotSummary ? level.knotSummary.tension : 0,
+    bossMaxHp: level ? Math.max(1, level.initialCrossings || 1) : 1,
+    bossPhase: 1,
+    status: 'playing', // 'playing' | 'won' | 'failed'
+    failReason: null, // 'out_of_moves' | 'timeout'
+  };
+}
+
+export function canUseHint(session, nowMs = 0) {
+  if (!session || session.status !== 'playing') {
+    return { allowed: false, reason: 'not_playing', cooldownSec: 0 };
+  }
+  if (session.hintsRemaining <= 0) {
+    return { allowed: false, reason: 'no_charges', cooldownSec: 0 };
+  }
+  if (session.modeId !== 'zen' && !session.isTutorial && nowMs < session.hintCooldownUntilMs) {
+    const cooldownSec = Math.ceil((session.hintCooldownUntilMs - nowMs) / 1000);
+    return { allowed: false, reason: 'cooldown', cooldownSec };
+  }
+  return { allowed: true, reason: null, cooldownSec: 0 };
+}
+
+export function consumeHint(session, nowMs = 0) {
+  const check = canUseHint(session, nowMs);
+  if (!check.allowed) return { ok: false, ...check };
+
+  const isFree = session.modeId === 'zen' || session.isTutorial;
+  session.hintsUsed += 1;
+  if (!isFree) {
+    session.hintsRemaining = Math.max(0, session.hintsRemaining - 1);
+    session.hintCooldownUntilMs = nowMs + HINT_CONFIG.durationMs + HINT_CONFIG.cooldownMs;
+    session.starCap = Math.min(session.starCap, HINT_CONFIG.starCapOnUse);
+  }
+  return {
+    ok: true,
+    isFree,
+    hintsRemaining: session.hintsRemaining,
+    starCap: session.starCap,
+    cooldownUntilMs: session.hintCooldownUntilMs,
+  };
+}
+
+export function tickModeTimer(session, dtSec) {
+  if (!session || session.modeId !== 'time_rush' || session.status !== 'playing') {
+    return { expired: false, remainingSec: session ? session.timeRemainingSec : null };
+  }
+  const safeDt = Math.max(0, dtSec);
+  session.timeRemainingSec = Math.max(0, session.timeRemainingSec - safeDt);
+  if (session.timeRemainingSec <= 0) {
+    session.status = 'failed';
+    session.failReason = 'timeout';
+    return { expired: true, remainingSec: 0 };
+  }
+  return { expired: false, remainingSec: session.timeRemainingSec };
+}
+
+export function applyMoveResult(session, { crossingsBefore, crossingsAfter, tightening }) {
+  const uncrossed = Math.max(0, crossingsBefore - crossingsAfter);
+  const penaltyMoves = session.penaltyEnabled ? (tightening.penaltyMoves || 0) : 0;
+  const moveCost = 1 + penaltyMoves;
+
+  session.moves += moveCost;
+  session.penaltyMovesTotal += penaltyMoves;
+  session.tension = tightening.tension;
+  session.knotState = tightening.knotState;
+  session.wasDeadKnot = Boolean(tightening.deadKnot);
+  if (tightening.deadKnot) {
+    session.hadDeadKnot = true;
+  }
+
+  let comboChanged = 0;
+  if (uncrossed > 0 && !tightening.tightened) {
+    session.combo += 1;
+    if (session.combo > session.maxCombo) session.maxCombo = session.combo;
+    comboChanged = session.combo;
+  } else if (tightening.tightened) {
+    session.combo = 0;
+  }
+
+  let pointsGained = 0;
+  let timePenaltySec = 0;
+  if (session.modeId === 'time_rush') {
+    if (uncrossed > 0) {
+      const mult = Math.min(5, Math.max(1, session.combo));
+      pointsGained = uncrossed * 15 * mult;
+      session.score += pointsGained;
+    }
+    if (session.penaltyEnabled && tightening.timePenaltySec > 0) {
+      timePenaltySec = tightening.timePenaltySec;
+      session.timeRemainingSec = Math.max(0, session.timeRemainingSec - timePenaltySec);
+    }
+  }
+
+  // Boss phase transitions (Phase 1 -> 2 at <=50% crossings, Phase 2 -> 3 at <=20%)
+  let bossPhaseChanged = false;
+  if (session.modeId === 'boss' && crossingsAfter > 0) {
+    const ratio = crossingsAfter / Math.max(1, session.bossMaxHp);
+    const nextPhase = ratio <= 0.2 ? 3 : ratio <= 0.5 ? 2 : 1;
+    if (nextPhase > session.bossPhase) {
+      session.bossPhase = nextPhase;
+      bossPhaseChanged = true;
+    }
+  }
+
+  let cleared = false;
+  let failed = false;
+  let failReason = null;
+
+  if (crossingsAfter === 0) {
+    cleared = true;
+    session.status = 'won';
+  } else if (session.modeId === 'time_rush' && session.timeRemainingSec <= 0) {
+    failed = true;
+    failReason = 'timeout';
+    session.status = 'failed';
+    session.failReason = failReason;
+  } else if (session.moveLimit !== null && session.moves >= session.moveLimit) {
+    failed = true;
+    failReason = 'out_of_moves';
+    session.status = 'failed';
+    session.failReason = failReason;
+  }
+
+  return {
+    uncrossed,
+    moveCost,
+    penaltyMoves,
+    timePenaltySec,
+    pointsGained,
+    combo: session.combo,
+    comboChanged,
+    bossPhaseChanged,
+    bossPhase: session.bossPhase,
+    cleared,
+    failed,
+    failReason,
+  };
+}
+
+export function evaluateModeClear(session, elapsedMs) {
+  const lv = session.level;
+  const moves = Math.max(1, session.moves);
+
+  if (session.modeId === 'par_challenge') {
+    const par = lv.parMoves || lv.minMoves || 3;
+    let medal = 'B';
+    let medalLabel = '铜勋章 · 达标过关';
+    let earnedStars = 1;
+    if (moves <= par && session.hintsUsed === 0) {
+      medal = 'S';
+      medalLabel = '金勋章 · 完美精算';
+      earnedStars = 3;
+    } else if (moves <= par + 1) {
+      medal = 'A';
+      medalLabel = '银勋章 · 精准解结';
+      earnedStars = Math.min(session.starCap, 2);
+    }
+    return {
+      modeId: 'par_challenge',
+      earnedStars,
+      medal,
+      medalLabel,
+      parMoves: par,
+      moves,
+      elapsedMs,
+      perfect: medal === 'S',
+    };
+  }
+
+  if (session.modeId === 'time_rush') {
+    const speedBonus = Math.max(0, Math.round(25 - elapsedMs / 1000)) * 6;
+    const stageScore = 100 + lv.initialCrossings * 15 + session.maxCombo * 25 + speedBonus;
+    const timeBonusSec = GAME_MODES.time_rush.clearBonusSec || 12;
+    session.score += stageScore;
+    session.rushStagesCleared += 1;
+    session.timeRemainingSec += timeBonusSec;
+    return {
+      modeId: 'time_rush',
+      stageScore,
+      totalScore: session.score,
+      stagesCleared: session.rushStagesCleared,
+      timeBonusSec,
+      timeRemainingSec: session.timeRemainingSec,
+      maxCombo: session.maxCombo,
+      earnedStars: session.rushStagesCleared >= 3 ? 3 : session.rushStagesCleared >= 2 ? 2 : 1,
+    };
+  }
+
+  if (session.modeId === 'boss') {
+    const baseMin = lv.solutionMoves ? lv.solutionMoves.length : lv.minMoves;
+    const earnedStars = session.hintsUsed > 0
+      ? Math.min(session.starCap, 2)
+      : (moves <= baseMin + 4 ? 3 : 2);
+    return {
+      modeId: 'boss',
+      bossId: lv.bossId || lv.id,
+      bossName: lv.name,
+      earnedStars,
+      moves,
+      elapsedMs,
+      perfect: earnedStars === 3 && session.hintsUsed === 0,
+    };
+  }
+
+  if (session.modeId === 'zen') {
+    return {
+      modeId: 'zen',
+      earnedStars: 1,
+      moves,
+      elapsedMs,
+      zenTier: lv.zenTier || 'flow',
+      zenStage: lv.zenStage || 1,
+    };
+  }
+
+  // Classic & Daily
+  const earnedStars = computeStarRating(lv, moves, elapsedMs, session.hintsUsed, session.starCap);
+  return {
+    modeId: session.modeId,
+    earnedStars,
+    moves,
+    elapsedMs,
+    perfect: earnedStars === 3 && session.hintsUsed === 0,
+  };
+}

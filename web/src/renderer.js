@@ -1,10 +1,14 @@
-// Procedural high-DPI Canvas 2D renderer for Earbud Cords & Cozy Yarn (zero external assets)
+// Procedural high-DPI Canvas 2D renderer with true over/under weave occlusion, contact shadows & tactile juice (zero external assets)
 
 import {
   BOARD_W,
   BOARD_H,
   ROPE_VISUAL_RADIUS,
 } from './constants.js';
+import {
+  computeRopeBaseDrawOrder,
+  buildOverPassPlan,
+} from './geometry.js';
 import { getMidGripRange } from './physics.js';
 
 function hexToRgb(hex) {
@@ -61,12 +65,18 @@ export class BoardRenderer {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.dpr = 1;
-    this.scale = 1;
+    this.scaleX = 1;
+    this.scaleY = 1;
     this.bgCache = null;
     this.bgCacheKey = '';
     this.particles = [];
     this.confetti = [];
+    this.floatingTexts = [];
+    this.cinchPulses = [];
+    this.shakeTimeMs = 0;
+    this.shakeIntensity = 0;
     this.winAnimTime = 0;
+    this.lastOverPassCount = 0;
   }
 
   resize(cssWidth, cssHeight, dpr = window.devicePixelRatio || 1) {
@@ -174,35 +184,63 @@ export class BoardRenderer {
     this.bgCacheKey = key;
   }
 
-  spawnUncrossSparkles(x, y, color = '#FFCA3A') {
-    for (let i = 0; i < 10; i++) {
-      const ang = (Math.PI * 2 * i) / 10 + Math.random() * 0.4;
-      const spd = 1.2 + Math.random() * 2.4;
+  spawnUncrossSparkles(x, y, color = '#FFCA3A', count = 10) {
+    for (let i = 0; i < count; i++) {
+      const ang = (Math.PI * 2 * i) / count + Math.random() * 0.4;
+      const spd = 1.3 + Math.random() * 2.8;
       this.particles.push({
         x,
         y,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd,
-        size: 2.2 + Math.random() * 2.4,
+        size: 2.2 + Math.random() * 2.5,
         life: 1.0,
-        decay: 0.035 + Math.random() * 0.025,
+        decay: 0.032 + Math.random() * 0.022,
         color,
       });
     }
   }
 
-  spawnWinConfetti(colors) {
+  triggerCinchPulse(x, y, isSevere = false) {
+    this.shakeTimeMs = isSevere ? 260 : 150;
+    this.shakeIntensity = isSevere ? 4.2 : 2.2;
+    if (typeof x === 'number' && typeof y === 'number') {
+      this.cinchPulses.push({
+        x,
+        y,
+        life: 1.0,
+        severe: isSevere,
+      });
+      this.spawnUncrossSparkles(x, y, isSevere ? '#FF4D4F' : '#F59E0B', isSevere ? 12 : 7);
+    }
+  }
+
+  spawnFloatingText(x, y, text, color = '#2CA58D') {
+    const safeX = Math.max(58, Math.min(BOARD_W - 58, x));
+    const safeY = Math.max(40, Math.min(BOARD_H - 36, y));
+    this.floatingTexts.push({
+      x: safeX,
+      y: safeY,
+      vy: -0.95,
+      text,
+      color,
+      life: 1.0,
+    });
+  }
+
+  spawnWinConfetti(colors, isBoss = false) {
     this.confetti = [];
     this.winAnimTime = 0.001;
-    for (let i = 0; i < 48; i++) {
-      const ang = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.4;
-      const spd = 3.2 + Math.random() * 5.2;
+    const total = isBoss ? 84 : 48;
+    for (let i = 0; i < total; i++) {
+      const ang = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.5;
+      const spd = (isBoss ? 3.8 : 3.2) + Math.random() * 5.4;
       this.confetti.push({
-        x: BOARD_W * (0.2 + Math.random() * 0.6),
-        y: BOARD_H * (0.38 + Math.random() * 0.25),
+        x: BOARD_W * (0.15 + Math.random() * 0.7),
+        y: BOARD_H * (0.35 + Math.random() * 0.28),
         vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd - 1.5,
-        w: 5 + Math.random() * 5,
+        vy: Math.sin(ang) * spd - 1.6,
+        w: 5 + Math.random() * 5.5,
         h: 3 + Math.random() * 3.5,
         rot: Math.random() * Math.PI * 2,
         vrot: (Math.random() - 0.5) * 0.26,
@@ -215,6 +253,9 @@ export class BoardRenderer {
   clearEffects() {
     this.particles = [];
     this.confetti = [];
+    this.floatingTexts = [];
+    this.cinchPulses = [];
+    this.shakeTimeMs = 0;
     this.winAnimTime = 0;
   }
 
@@ -222,6 +263,9 @@ export class BoardRenderer {
     const factor = Math.min(2, dt / 16.67);
     if (this.winAnimTime > 0) {
       this.winAnimTime += dt * 0.001;
+    }
+    if (this.shakeTimeMs > 0) {
+      this.shakeTimeMs = Math.max(0, this.shakeTimeMs - dt);
     }
 
     for (let i = this.particles.length - 1; i >= 0; i--) {
@@ -232,6 +276,19 @@ export class BoardRenderer {
       p.vy *= 0.94;
       p.life -= p.decay * factor;
       if (p.life <= 0) this.particles.splice(i, 1);
+    }
+
+    for (let i = this.cinchPulses.length - 1; i >= 0; i--) {
+      const cp = this.cinchPulses[i];
+      cp.life -= 0.028 * factor;
+      if (cp.life <= 0) this.cinchPulses.splice(i, 1);
+    }
+
+    for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
+      const ft = this.floatingTexts[i];
+      ft.y += ft.vy * factor;
+      ft.life -= 0.018 * factor;
+      if (ft.life <= 0) this.floatingTexts.splice(i, 1);
     }
 
     for (let i = this.confetti.length - 1; i >= 0; i--) {
@@ -266,7 +323,6 @@ export class BoardRenderer {
     ctx.fill();
 
     if (theme === 'yarn') {
-      // Turned wooden knitting peg
       const grad = ctx.createRadialGradient(
         peg.x - peg.r * 0.35, peg.y - peg.r * 0.35, 1,
         peg.x, peg.y, peg.r
@@ -279,20 +335,17 @@ export class BoardRenderer {
       ctx.fillStyle = grad;
       ctx.fill();
 
-      // Inner wood ring
       ctx.beginPath();
       ctx.arc(peg.x, peg.y, peg.r * 0.56, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(110, 72, 32, 0.32)';
       ctx.lineWidth = 1.2;
       ctx.stroke();
 
-      // Center brass tack
       ctx.beginPath();
       ctx.arc(peg.x, peg.y, 2.4, 0, Math.PI * 2);
       ctx.fillStyle = '#F6DE9B';
       ctx.fill();
     } else {
-      // Brushed brass/steel audio bumper post
       const grad = ctx.createRadialGradient(
         peg.x - peg.r * 0.3, peg.y - peg.r * 0.3, 1.5,
         peg.x, peg.y, peg.r
@@ -305,14 +358,12 @@ export class BoardRenderer {
       ctx.fillStyle = grad;
       ctx.fill();
 
-      // Metallic rim highlight
       ctx.beginPath();
       ctx.arc(peg.x, peg.y, peg.r - 1.5, 0, Math.PI * 2);
       ctx.strokeStyle = 'rgba(255, 250, 232, 0.45)';
       ctx.lineWidth = 1.3;
       ctx.stroke();
 
-      // Recessed screw slot
       ctx.beginPath();
       ctx.moveTo(peg.x - 4.5, peg.y - 2.5);
       ctx.lineTo(peg.x + 4.5, peg.y + 2.5);
@@ -330,14 +381,12 @@ export class BoardRenderer {
     ctx.save();
     ctx.translate(pin.x, pin.y);
 
-    // Base shadow
     ctx.beginPath();
     ctx.arc(1.2, 2.2, 9.2, 0, Math.PI * 2);
     ctx.fillStyle = palette.isDark ? 'rgba(0,0,0,0.48)' : 'rgba(30,24,18,0.18)';
     ctx.fill();
 
     if (theme === 'earbud') {
-      // Recessed jack ring
       ctx.beginPath();
       ctx.arc(0, 0, 8.6, 0, Math.PI * 2);
       ctx.fillStyle = palette.isDark ? '#2C3346' : '#E3DDD2';
@@ -346,19 +395,16 @@ export class BoardRenderer {
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
-      // Strain-relief boot pointing along cord tangent
       ctx.save();
       ctx.rotate(ang);
       ctx.fillStyle = isLocked ? '#6E7585' : shadeHex(color, -24);
       ctx.beginPath();
       ctx.roundRect(0, -4.4, 11.5, 8.8, 3.5);
       ctx.fill();
-      // Metallic silver collar
       ctx.fillStyle = '#D8DDE6';
       ctx.fillRect(1.5, -3.2, 3.2, 6.4);
       ctx.restore();
 
-      // Metallic jack cap center
       const capGrad = ctx.createRadialGradient(-2, -2, 0.5, 0, 0, 6);
       capGrad.addColorStop(0, '#FFFFFF');
       capGrad.addColorStop(0.55, isLocked ? '#A0A7B5' : '#D5DAE3');
@@ -368,13 +414,11 @@ export class BoardRenderer {
       ctx.fillStyle = capGrad;
       ctx.fill();
 
-      // Colored status ring
       ctx.beginPath();
       ctx.arc(0, 0, 2.6, 0, Math.PI * 2);
       ctx.fillStyle = isLocked ? '#E5B95C' : color;
       ctx.fill();
     } else {
-      // Wooden yarn craft pin head
       const woodGrad = ctx.createRadialGradient(-2.5, -2.5, 1, 0, 0, 8.8);
       woodGrad.addColorStop(0, '#F5DEC0');
       woodGrad.addColorStop(0.65, '#CFA06A');
@@ -384,14 +428,12 @@ export class BoardRenderer {
       ctx.fillStyle = woodGrad;
       ctx.fill();
 
-      // Colored wool tie ring
       ctx.beginPath();
       ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
       ctx.strokeStyle = isLocked ? '#D4A843' : color;
       ctx.lineWidth = 2.4;
       ctx.stroke();
 
-      // Tiny brass tack
       ctx.beginPath();
       ctx.arc(0, 0, 2.1, 0, Math.PI * 2);
       ctx.fillStyle = '#FFF0BE';
@@ -401,96 +443,51 @@ export class BoardRenderer {
     ctx.restore();
   }
 
-  drawRope(ctx, rope, color, theme, palette, options = {}) {
-    const {
-      isDragging = false,
-      isHighlighted = false,
-      nowSec = 0,
-      winGlow = 0,
-    } = options;
+  /**
+   * Draw rope body stroke (shared between full-rope base pass and local over-crossing bridge pass!).
+   */
+  strokeRopeMaterial(ctx, rope, startIdx, endIdx, color, theme, palette, baseWidth, nowSec, isOverBridge = false) {
     const nodes = rope.nodes;
-    const last = nodes.length - 1;
-    const baseWidth = ROPE_VISUAL_RADIUS * 2 * (isDragging ? 1.07 : 1.0);
     const activeColor = rope.locked ? (palette.isDark ? '#8B95A8' : '#646D7E') : color;
 
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-
-    // 1. Soft drop shadow (elevated when lifted/dragged!)
-    ctx.save();
-    traceSmoothSubpath(
-      ctx,
-      nodes,
-      0,
-      last,
-      isDragging ? 2.5 : 1.4,
-      isDragging ? 7.5 : 3.2
-    );
-    ctx.strokeStyle = palette.isDark
-      ? `rgba(0, 0, 0, ${isDragging ? 0.56 : 0.40})`
-      : `rgba(38, 28, 18, ${isDragging ? 0.28 : 0.16})`;
-    ctx.lineWidth = baseWidth + (isDragging ? 3.5 : 1.5);
-    ctx.stroke();
-    ctx.restore();
-
-    // Optional highlight aura (tutorial / win celebration)
-    if (isHighlighted || winGlow > 0) {
-      const pulse = 0.35 + 0.25 * Math.sin(nowSec * 5.2);
-      traceSmoothSubpath(ctx, nodes, 0, last);
-      ctx.strokeStyle = winGlow > 0
-        ? `rgba(255, 218, 92, ${Math.min(0.65, winGlow * 0.6)})`
-        : rgbaHex(activeColor, pulse);
-      ctx.lineWidth = baseWidth + 9;
-      ctx.stroke();
-    }
-
     if (theme === 'earbud') {
-      // 2. Dark outer jacket outline for clean overlap contrast
-      traceSmoothSubpath(ctx, nodes, 0, last);
-      ctx.strokeStyle = shadeHex(activeColor, palette.isDark ? -48 : -44);
-      ctx.lineWidth = baseWidth + 2.2;
+      traceSmoothSubpath(ctx, nodes, startIdx, endIdx);
+      ctx.strokeStyle = shadeHex(activeColor, palette.isDark ? -52 : -48);
+      ctx.lineWidth = baseWidth + 2.4;
       ctx.stroke();
 
-      // 3. Main glossy silicone cable
-      traceSmoothSubpath(ctx, nodes, 0, last);
+      traceSmoothSubpath(ctx, nodes, startIdx, endIdx);
       ctx.strokeStyle = activeColor;
-      ctx.lineWidth = baseWidth - 0.4;
+      ctx.lineWidth = baseWidth - 0.3;
       ctx.stroke();
 
-      // 4. Specular top-left gloss strip
-      traceSmoothSubpath(ctx, nodes, 0, last, -1.5, -1.5);
+      traceSmoothSubpath(ctx, nodes, startIdx, endIdx, -1.5, -1.5);
       ctx.strokeStyle = rope.locked
-        ? 'rgba(255, 240, 196, 0.45)'
-        : 'rgba(255, 255, 255, 0.40)';
-      ctx.lineWidth = Math.max(2.2, baseWidth * 0.24);
+        ? 'rgba(255, 240, 196, 0.48)'
+        : (isOverBridge ? 'rgba(255, 255, 255, 0.56)' : 'rgba(255, 255, 255, 0.40)');
+      ctx.lineWidth = Math.max(2.2, baseWidth * (isOverBridge ? 0.28 : 0.24));
       ctx.stroke();
     } else {
-      // Cozy Yarn theme
-      // 2. Soft fuzzy wool halo
-      traceSmoothSubpath(ctx, nodes, 0, last);
-      ctx.strokeStyle = rgbaHex(activeColor, 0.24);
-      ctx.lineWidth = baseWidth + 4.2;
+      traceSmoothSubpath(ctx, nodes, startIdx, endIdx);
+      ctx.strokeStyle = rgbaHex(activeColor, 0.22);
+      ctx.lineWidth = baseWidth + 4.0;
       ctx.stroke();
 
-      // 3. Subtle dark yarn border
-      traceSmoothSubpath(ctx, nodes, 0, last);
-      ctx.strokeStyle = shadeHex(activeColor, -34);
-      ctx.lineWidth = baseWidth + 1.2;
+      traceSmoothSubpath(ctx, nodes, startIdx, endIdx);
+      ctx.strokeStyle = shadeHex(activeColor, -36);
+      ctx.lineWidth = baseWidth + 1.4;
       ctx.stroke();
 
-      // 4. Core spun wool
-      traceSmoothSubpath(ctx, nodes, 0, last);
+      traceSmoothSubpath(ctx, nodes, startIdx, endIdx);
       ctx.strokeStyle = activeColor;
-      ctx.lineWidth = baseWidth - 0.6;
+      ctx.lineWidth = baseWidth - 0.5;
       ctx.stroke();
 
-      // 5. Procedural diagonal twist ply hatches along segments
       ctx.save();
-      const darkPly = shadeHex(activeColor, -42);
-      const lightPly = shadeHex(activeColor, 46);
+      const darkPly = shadeHex(activeColor, -44);
+      const lightPly = shadeHex(activeColor, isOverBridge ? 58 : 44);
       const halfW = baseWidth * 0.36;
-      for (let i = 0; i < last; i++) {
+      for (let i = startIdx; i < endIdx; i++) {
         const a = nodes[i];
         const b = nodes[i + 1];
         const segD = Math.hypot(b.x - a.x, b.y - a.y);
@@ -516,99 +513,208 @@ export class BoardRenderer {
           ctx.moveTo(px - cosS * 0.7 - 0.8, py - sinS * 0.7 - 0.8);
           ctx.lineTo(px + cosS * 0.4 - 0.8, py + sinS * 0.4 - 0.8);
           ctx.strokeStyle = lightPly;
-          ctx.lineWidth = 1.0;
+          ctx.lineWidth = 1.05;
           ctx.stroke();
         }
       }
       ctx.restore();
     }
 
-    // Special visual cues for midGrip ropes (insulated sleeves on ends + glowing grip middle!)
+    // Re-apply midGrip sleeves & locked rivets cleanly when inside sub-range
     if (rope.midGrip) {
       const { minIdx, maxIdx } = getMidGripRange(nodes.length);
       const sleeveColor = palette.isDark ? 'rgba(18, 22, 34, 0.72)' : 'rgba(54, 58, 68, 0.56)';
       ctx.save();
-      traceSmoothSubpath(ctx, nodes, 0, minIdx);
-      ctx.strokeStyle = sleeveColor;
-      ctx.lineWidth = baseWidth + 1.4;
-      ctx.stroke();
-
-      traceSmoothSubpath(ctx, nodes, maxIdx, last);
-      ctx.strokeStyle = sleeveColor;
-      ctx.lineWidth = baseWidth + 1.4;
-      ctx.stroke();
-
-      // Pulsing glowing middle grip band
-      const glowAlpha = 0.42 + 0.25 * Math.sin(nowSec * 4.5);
-      traceSmoothSubpath(ctx, nodes, minIdx, maxIdx);
-      ctx.strokeStyle = `rgba(255, 255, 255, ${glowAlpha})`;
-      ctx.lineWidth = baseWidth + 4.5;
-      ctx.stroke();
-
-      // Re-stroke bright middle core so color pops inside glow
-      traceSmoothSubpath(ctx, nodes, minIdx, maxIdx);
-      ctx.strokeStyle = activeColor;
-      ctx.lineWidth = baseWidth - 0.5;
-      ctx.stroke();
-
-      // Two crisp white collar bands marking grip boundaries
-      for (const idx of [minIdx, maxIdx]) {
-        const pt = nodes[idx];
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, baseWidth * 0.55, 0, Math.PI * 2);
-        ctx.fillStyle = '#FFFFFF';
-        ctx.fill();
-        ctx.strokeStyle = shadeHex(activeColor, -35);
-        ctx.lineWidth = 1.5;
+      if (startIdx < minIdx) {
+        traceSmoothSubpath(ctx, nodes, startIdx, Math.min(endIdx, minIdx));
+        ctx.strokeStyle = sleeveColor;
+        ctx.lineWidth = baseWidth + 1.4;
         ctx.stroke();
+      }
+      if (endIdx > maxIdx) {
+        traceSmoothSubpath(ctx, nodes, Math.max(startIdx, maxIdx), endIdx);
+        ctx.strokeStyle = sleeveColor;
+        ctx.lineWidth = baseWidth + 1.4;
+        ctx.stroke();
+      }
+      const midStart = Math.max(startIdx, minIdx);
+      const midEnd = Math.min(endIdx, maxIdx);
+      if (midEnd > midStart) {
+        const glowAlpha = 0.40 + 0.24 * Math.sin(nowSec * 4.5);
+        traceSmoothSubpath(ctx, nodes, midStart, midEnd);
+        ctx.strokeStyle = `rgba(255, 255, 255, ${glowAlpha})`;
+        ctx.lineWidth = baseWidth + 4.2;
+        ctx.stroke();
+
+        traceSmoothSubpath(ctx, nodes, midStart, midEnd);
+        ctx.strokeStyle = activeColor;
+        ctx.lineWidth = baseWidth - 0.5;
+        ctx.stroke();
+      }
+      for (const idx of [minIdx, maxIdx]) {
+        if (idx >= startIdx && idx <= endIdx) {
+          const pt = nodes[idx];
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, baseWidth * 0.55, 0, Math.PI * 2);
+          ctx.fillStyle = '#FFFFFF';
+          ctx.fill();
+          ctx.strokeStyle = shadeHex(activeColor, -35);
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+        }
       }
       ctx.restore();
     }
 
-    // Special visual cues for locked anchor ropes (metallic rivets pinned along cable)
     if (rope.locked) {
       ctx.save();
       for (const idx of [5, 10, 15]) {
-        const pt = nodes[idx];
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 5.2, 0, Math.PI * 2);
-        ctx.fillStyle = '#E8C068';
-        ctx.fill();
-        ctx.strokeStyle = '#58441E';
-        ctx.lineWidth = 1.6;
-        ctx.stroke();
+        if (idx >= startIdx && idx <= endIdx) {
+          const pt = nodes[idx];
+          ctx.beginPath();
+          ctx.arc(pt.x, pt.y, 5.2, 0, Math.PI * 2);
+          ctx.fillStyle = '#E8C068';
+          ctx.fill();
+          ctx.strokeStyle = '#58441E';
+          ctx.lineWidth = 1.6;
+          ctx.stroke();
 
-        ctx.beginPath();
-        ctx.arc(pt.x - 1.2, pt.y - 1.2, 1.5, 0, Math.PI * 2);
-        ctx.fillStyle = '#FFF6D6';
-        ctx.fill();
+          ctx.beginPath();
+          ctx.arc(pt.x - 1.2, pt.y - 1.2, 1.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#FFF6D6';
+          ctx.fill();
+        }
       }
       ctx.restore();
     }
+  }
+
+  drawRope(ctx, rope, color, theme, palette, options = {}) {
+    const {
+      isDragging = false,
+      isDimmed = false,
+      isHighlighted = false,
+      nowSec = 0,
+      winGlow = 0,
+    } = options;
+    const nodes = rope.nodes;
+    const last = nodes.length - 1;
+    const baseWidth = ROPE_VISUAL_RADIUS * 2 * (isDragging ? 1.07 : 1.0);
+    const activeColor = rope.locked ? (palette.isDark ? '#8B95A8' : '#646D7E') : color;
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (isDimmed) ctx.globalAlpha = 0.84;
+
+    // 1. Soft board drop shadow (elevated when lifted/dragged!)
+    ctx.save();
+    traceSmoothSubpath(
+      ctx,
+      nodes,
+      0,
+      last,
+      isDragging ? 2.5 : 1.4,
+      isDragging ? 7.8 : 3.2
+    );
+    ctx.strokeStyle = palette.isDark
+      ? `rgba(0, 0, 0, ${isDragging ? 0.58 : 0.42})`
+      : `rgba(38, 28, 18, ${isDragging ? 0.30 : 0.17})`;
+    ctx.lineWidth = baseWidth + (isDragging ? 3.8 : 1.6);
+    ctx.stroke();
+    ctx.restore();
+
+    // Optional highlight aura (tutorial / win celebration)
+    if (isHighlighted || winGlow > 0) {
+      const pulse = 0.35 + 0.25 * Math.sin(nowSec * 5.2);
+      traceSmoothSubpath(ctx, nodes, 0, last);
+      ctx.strokeStyle = winGlow > 0
+        ? `rgba(255, 218, 92, ${Math.min(0.65, winGlow * 0.6)})`
+        : rgbaHex(activeColor, pulse);
+      ctx.lineWidth = baseWidth + 9;
+      ctx.stroke();
+    }
+
+    this.strokeRopeMaterial(ctx, rope, 0, last, color, theme, palette, baseWidth, nowSec, false);
 
     ctx.restore();
   }
 
-  drawCrossingMarkers(ctx, crossings, nowSec) {
+  /**
+   * True Over/Under Weave Occlusion Bridge:
+   * Clips tightly around each crossing point, casts a crisp contact shadow from the over-rope
+   * onto the under-rope, and re-strokes the over-rope arch cleanly on top so players can visually
+   * trace which cord passes OVER vs UNDER!
+   */
+  drawCrossingOverBridge(ctx, patch, ropes, theme, palette, activeDrag, nowSec) {
+    const overRope = ropes[patch.overRopeIndex];
+    if (!overRope) return;
+    const isDragging = Boolean(activeDrag && activeDrag.ropeIndex === patch.overRopeIndex);
+    const isDimmed = Boolean(activeDrag && activeDrag.ropeIndex >= 0 && !isDragging);
+    const baseWidth = ROPE_VISUAL_RADIUS * 2 * (isDragging ? 1.07 : 1.0);
+    const color = palette.colors[overRope.colorIndex % palette.colors.length];
+
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    if (isDimmed) ctx.globalAlpha = 0.88;
+
+    // Circular bridge clip centered at the crossing point
+    ctx.beginPath();
+    ctx.arc(patch.x, patch.y, ROPE_VISUAL_RADIUS * 3.15, 0, Math.PI * 2);
+    ctx.clip();
+
+    // 1. Wide soft contact shadow cast by over-rope onto under-rope (ambient occlusion!)
+    traceSmoothSubpath(ctx, overRope.nodes, patch.startNode, patch.endNode, 1.4, 2.4);
+    ctx.strokeStyle = palette.isDark
+      ? `rgba(0, 0, 0, ${Math.min(0.85, patch.contactShadowOpacity + 0.34)})`
+      : `rgba(26, 18, 12, ${patch.contactShadowOpacity + 0.08})`;
+    ctx.lineWidth = baseWidth + 7.4;
+    ctx.stroke();
+
+    // 2. Tight dark contact crease right along the over-rope edge for razor-sharp depth separation
+    traceSmoothSubpath(ctx, overRope.nodes, patch.startNode, patch.endNode, 0, 0.8);
+    ctx.strokeStyle = palette.isDark
+      ? 'rgba(0, 0, 0, 0.72)'
+      : 'rgba(24, 16, 10, 0.36)';
+    ctx.lineWidth = baseWidth + 4.4;
+    ctx.stroke();
+
+    // 3. Re-render the over-rope arch crisply ON TOP of the under-rope
+    this.strokeRopeMaterial(
+      ctx,
+      overRope,
+      patch.startNode,
+      patch.endNode,
+      color,
+      theme,
+      palette,
+      baseWidth,
+      nowSec,
+      true
+    );
+
+    ctx.restore();
+  }
+
+  /**
+   * Subtle crossing markers — ONLY rendered on tutorial levels (1-3)!
+   * Formal levels (4+) keep the board spoiler-free so players read the over/under knot structure!
+   */
+  drawTutorialCrossingMarkers(ctx, crossings, nowSec) {
     if (!crossings || crossings.length === 0) return;
-    const isNearWin = crossings.length <= 2;
-    const pulse = 0.5 + 0.5 * Math.sin(nowSec * (isNearWin ? 7.5 : 4.2));
+    const pulse = 0.5 + 0.5 * Math.sin(nowSec * 4.5);
 
     ctx.save();
     for (let i = 0; i < crossings.length; i++) {
       const c = crossings[i];
-      const radius = isNearWin ? 11 + pulse * 5 : 8.5 + pulse * 2.5;
+      const radius = 9 + pulse * 2.5;
       ctx.beginPath();
       ctx.arc(c.x, c.y, radius, 0, Math.PI * 2);
-      ctx.fillStyle = isNearWin
-        ? `rgba(255, 183, 3, ${0.22 + pulse * 0.16})`
-        : `rgba(232, 93, 90, ${0.14 + pulse * 0.08})`;
+      ctx.fillStyle = `rgba(232, 93, 90, ${0.12 + pulse * 0.08})`;
       ctx.fill();
-
-      ctx.strokeStyle = isNearWin
-        ? `rgba(255, 158, 0, ${0.75 + pulse * 0.25})`
-        : `rgba(232, 93, 90, ${0.52 + pulse * 0.25})`;
-      ctx.lineWidth = isNearWin ? 2.2 : 1.5;
+      ctx.strokeStyle = `rgba(232, 93, 90, ${0.46 + pulse * 0.22})`;
+      ctx.lineWidth = 1.5;
       ctx.stroke();
     }
     ctx.restore();
@@ -625,7 +731,6 @@ export class BoardRenderer {
           y: (start.y + end.y) * 0.5 - 26,
         };
 
-    // Smooth looping 2.0s cycle: 0..0.15 press, 0.15..0.78 slide, 0.78..1.0 fade/reset
     const cycle = (nowSec * 0.52) % 1;
     const tRaw = Math.max(0, Math.min(1, (cycle - 0.12) / 0.68));
     const ease = tRaw < 0.5
@@ -639,7 +744,6 @@ export class BoardRenderer {
 
     ctx.save();
 
-    // Dashed curved guide line
     ctx.beginPath();
     ctx.moveTo(start.x, start.y);
     ctx.quadraticCurveTo(mid.x, mid.y, end.x, end.y);
@@ -655,7 +759,6 @@ export class BoardRenderer {
     ctx.stroke();
     ctx.setLineDash([]);
 
-    // Target beacon circle
     const ringPulse = (nowSec * 1.4) % 1;
     ctx.beginPath();
     ctx.arc(end.x, end.y, 12 + ringPulse * 10, 0, Math.PI * 2);
@@ -671,10 +774,7 @@ export class BoardRenderer {
     ctx.lineWidth = 2.2;
     ctx.stroke();
 
-    // Animated procedural pointer finger / touch ripple
     ctx.globalAlpha = alpha;
-
-    // Touch ripple ring
     ctx.beginPath();
     ctx.arc(hx, hy, 14 + (cycle < 0.2 ? cycle * 35 : 4), 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(255, 255, 255, 0.32)';
@@ -683,7 +783,6 @@ export class BoardRenderer {
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Sleek stylized vector hand/pointer badge
     ctx.save();
     ctx.translate(hx, hy);
     ctx.shadowColor = 'rgba(0,0,0,0.28)';
@@ -715,6 +814,8 @@ export class BoardRenderer {
       palette,
       activeDrag,
       guideMove,
+      showCrossingMarkers = false,
+      isBoss = false,
       highlightPegs = false,
       highlightLocked = false,
       nowMs = performance.now(),
@@ -728,8 +829,21 @@ export class BoardRenderer {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(this.bgCache, 0, 0);
 
-    // Transform into logical 360x480 board space
+    // Transform into logical 360x480 board space + subtle cinch micro-shake
     ctx.scale(this.scaleX * this.dpr, this.scaleY * this.dpr);
+    if (this.shakeTimeMs > 0) {
+      const mag = (this.shakeTimeMs / 260) * this.shakeIntensity;
+      ctx.translate(Math.sin(nowMs * 0.09) * mag, Math.cos(nowMs * 0.11) * mag);
+    }
+
+    // Subtle crimson/gold Boss framing aura
+    if (isBoss) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(217, 72, 69, 0.34)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(4, 4, BOARD_W - 8, BOARD_H - 8);
+      ctx.restore();
+    }
 
     // 1. Draw obstacle pegs
     const pegPulse = highlightPegs ? (nowSec * 1.3) % 1 : 0;
@@ -737,35 +851,37 @@ export class BoardRenderer {
       this.drawPeg(ctx, pegs[i], theme, palette, pegPulse);
     }
 
-    // 2. Draw ropes (dragged rope rendered last so it visually lifts on top!)
-    const drawOrder = ropes.map((r, idx) => ({ r, idx }));
-    if (activeDrag && activeDrag.ropeIndex >= 0) {
-      drawOrder.sort((a, b) => {
-        if (a.idx === activeDrag.ropeIndex) return 1;
-        if (b.idx === activeDrag.ropeIndex) return -1;
-        return a.idx - b.idx;
-      });
-    }
-
+    // 2. Base pass: draw full ropes ordered by mean elevation z
+    const activeIdx = activeDrag ? activeDrag.ropeIndex : -1;
+    const drawOrder = computeRopeBaseDrawOrder(ropes, activeIdx);
     const winGlow = this.winAnimTime > 0 ? Math.max(0, 1.1 - this.winAnimTime * 0.7) : 0;
 
     for (let i = 0; i < drawOrder.length; i++) {
-      const { r, idx } = drawOrder[i];
+      const { rope: r, index: idx } = drawOrder[i];
       const color = palette.colors[r.colorIndex % palette.colors.length];
-      const isDragging = Boolean(activeDrag && activeDrag.ropeIndex === idx);
+      const isDragging = idx === activeIdx;
+      const isDimmed = activeIdx >= 0 && !isDragging;
       const isHighlighted =
         (guideMove && guideMove.ropeId === r.id) ||
         (highlightLocked && r.locked);
 
       this.drawRope(ctx, r, color, theme, palette, {
         isDragging,
+        isDimmed,
         isHighlighted,
         nowSec,
         winGlow,
       });
     }
 
-    // 3. Draw endpoints (3.5mm jacks or wooden pins) cleanly on top
+    // 3. True Over/Under Weave Occlusion & Contact Shadow Pass!
+    const overPassPlan = buildOverPassPlan(ropes, crossings, activeIdx);
+    this.lastOverPassCount = overPassPlan.length;
+    for (let i = 0; i < overPassPlan.length; i++) {
+      this.drawCrossingOverBridge(ctx, overPassPlan[i], ropes, theme, palette, activeDrag, nowSec);
+    }
+
+    // 4. Draw endpoints (3.5mm jacks or wooden pins) cleanly on top
     for (let i = 0; i < ropes.length; i++) {
       const r = ropes[i];
       const color = palette.colors[r.colorIndex % palette.colors.length];
@@ -781,10 +897,27 @@ export class BoardRenderer {
       );
     }
 
-    // 4. Draw crossing markers
-    this.drawCrossingMarkers(ctx, crossings, nowSec);
+    // 5. Tutorial-ONLY crossing markers (formal levels L4+ stay clean & spoiler-free!)
+    if (showCrossingMarkers) {
+      this.drawTutorialCrossingMarkers(ctx, crossings, nowSec);
+    }
 
-    // 5. Active finger grab halo
+    // 6. Cinch / Dead-Knot stress pulse rings
+    for (let i = 0; i < this.cinchPulses.length; i++) {
+      const cp = this.cinchPulses[i];
+      const rad = 14 + (1 - cp.life) * (cp.severe ? 34 : 22);
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(cp.x, cp.y, rad, 0, Math.PI * 2);
+      ctx.strokeStyle = cp.severe
+        ? `rgba(232, 65, 65, ${cp.life * 0.85})`
+        : `rgba(232, 155, 45, ${cp.life * 0.72})`;
+      ctx.lineWidth = cp.severe ? 3.2 : 2.2;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 7. Active finger grab halo
     if (activeDrag && activeDrag.ropeIndex >= 0) {
       const r = ropes[activeDrag.ropeIndex];
       const pt = r.nodes[activeDrag.nodeIndex];
@@ -802,12 +935,12 @@ export class BoardRenderer {
       }
     }
 
-    // 6. Tutorial / Hint animated drag guide
-    if (guideMove && !activeDrag) {
+    // 8. Tutorial or Paid-Hint guide overlay
+    if (guideMove) {
       this.drawGuideOverlay(ctx, guideMove, nowSec);
     }
 
-    // 7. Uncross sparkles
+    // 9. Sparkle particles
     for (let i = 0; i < this.particles.length; i++) {
       const p = this.particles[i];
       ctx.save();
@@ -819,7 +952,22 @@ export class BoardRenderer {
       ctx.restore();
     }
 
-    // 8. Victory confetti ribbons
+    // 10. Floating score / combo / cinch callouts
+    for (let i = 0; i < this.floatingTexts.length; i++) {
+      const ft = this.floatingTexts[i];
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, ft.life * 1.4);
+      ctx.font = '800 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.lineWidth = 3.5;
+      ctx.strokeStyle = palette.isDark ? 'rgba(15, 18, 28, 0.9)' : 'rgba(255, 255, 255, 0.92)';
+      ctx.strokeText(ft.text, ft.x, ft.y);
+      ctx.fillStyle = ft.color;
+      ctx.fillText(ft.text, ft.x, ft.y);
+      ctx.restore();
+    }
+
+    // 11. Victory confetti
     for (let i = 0; i < this.confetti.length; i++) {
       const c = this.confetti[i];
       ctx.save();
