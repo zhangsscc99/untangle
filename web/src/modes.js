@@ -1,6 +1,6 @@
 // Multi-mode rules engine, scoring, hint economy, Boss phases & Timed Rush timer (zero DOM deps)
 
-import { GAME_MODES, HINT_CONFIG } from './constants.js';
+import { GAME_MODES, HINT_CONFIG, REVIVE_CONFIG } from './constants.js';
 import {
   generateLevel,
   generateDailyLevel,
@@ -66,9 +66,15 @@ export function isPenaltyEnabledFor(modeId, level) {
 export function createModeSession(modeId, level, options = {}) {
   const modeCfg = GAME_MODES[modeId] || GAME_MODES.classic;
   const isTutorial = modeId === 'classic' && level && level.id >= 1 && level.id <= 3;
-  const timeLimitSec = modeId === 'time_rush'
-    ? Math.max(3, Number(options.timeLimitSec) || modeCfg.defaultTimeSec || 90)
-    : null;
+
+  let timeLimitSec = null;
+  if (modeId === 'time_rush') {
+    timeLimitSec = Math.max(2, Number(options.timeLimitSec) || modeCfg.defaultTimeSec || 90);
+  } else if (modeId === 'classic' && level && level.timeLimitSec !== null && level.timeLimitSec !== undefined) {
+    timeLimitSec = options.timeLimitSec !== undefined && options.timeLimitSec !== null
+      ? Math.max(2, Number(options.timeLimitSec))
+      : Number(level.timeLimitSec);
+  }
 
   return {
     modeId,
@@ -77,6 +83,8 @@ export function createModeSession(modeId, level, options = {}) {
     penaltyEnabled: isPenaltyEnabledFor(modeId, level),
     moveLimit: level && level.moveLimit !== undefined ? level.moveLimit : null,
     moves: 0,
+    totalMovesSpent: 0,
+    revivesUsed: 0,
     penaltyMovesTotal: 0,
     combo: 0,
     maxCombo: 0,
@@ -135,7 +143,7 @@ export function consumeHint(session, nowMs = 0) {
 }
 
 export function tickModeTimer(session, dtSec) {
-  if (!session || session.modeId !== 'time_rush' || session.status !== 'playing') {
+  if (!session || session.timeLimitSec === null || session.timeRemainingSec === null || session.status !== 'playing') {
     return { expired: false, remainingSec: session ? session.timeRemainingSec : null };
   }
   const safeDt = Math.max(0, dtSec);
@@ -148,12 +156,63 @@ export function tickModeTimer(session, dtSec) {
   return { expired: false, remainingSec: session.timeRemainingSec };
 }
 
+/**
+ * Revive a failed session in-place while preserving the exact board state:
+ * - Move-limited levels: refills moves to full moveLimit (session.moves = 0).
+ * - Timed levels: adds revive time bonus (and ensures minimum breathing room on move-fail).
+ * - Resets dead-knot lock & restores status to 'playing'.
+ */
+export function reviveSession(session) {
+  if (!session || session.status !== 'failed') {
+    return { ok: false, reason: 'not_failed' };
+  }
+
+  const prevReason = session.failReason;
+  let movesRefilledTo = null;
+  let timeAddedSec = 0;
+
+  if (session.moveLimit !== null) {
+    session.moves = 0;
+    movesRefilledTo = session.moveLimit;
+  }
+
+  if (session.timeLimitSec !== null && session.timeRemainingSec !== null) {
+    if (session.modeId === 'time_rush') {
+      timeAddedSec = REVIVE_CONFIG.rushTimeReviveBonusSec;
+      session.timeRemainingSec += timeAddedSec;
+    } else if (prevReason === 'timeout' || session.timeRemainingSec <= 0) {
+      timeAddedSec = Math.min(session.timeLimitSec, REVIVE_CONFIG.classicTimeReviveBonusSec);
+      session.timeRemainingSec = timeAddedSec;
+    } else if (session.timeRemainingSec < REVIVE_CONFIG.minTimeAfterMoveReviveSec) {
+      const target = Math.min(session.timeLimitSec, REVIVE_CONFIG.minTimeAfterMoveReviveSec);
+      timeAddedSec = Math.max(0, target - session.timeRemainingSec);
+      session.timeRemainingSec = target;
+    }
+  }
+
+  session.revivesUsed = (session.revivesUsed || 0) + 1;
+  session.wasDeadKnot = false;
+  session.knotState = 'loose';
+  session.status = 'playing';
+  session.failReason = null;
+
+  return {
+    ok: true,
+    prevReason,
+    movesRefilledTo,
+    timeAddedSec,
+    timeRemainingSec: session.timeRemainingSec,
+    revivesUsed: session.revivesUsed,
+  };
+}
+
 export function applyMoveResult(session, { crossingsBefore, crossingsAfter, tightening }) {
   const uncrossed = Math.max(0, crossingsBefore - crossingsAfter);
   const penaltyMoves = session.penaltyEnabled ? (tightening.penaltyMoves || 0) : 0;
   const moveCost = 1 + penaltyMoves;
 
   session.moves += moveCost;
+  session.totalMovesSpent = (session.totalMovesSpent || 0) + moveCost;
   session.penaltyMovesTotal += penaltyMoves;
   session.tension = tightening.tension;
   session.knotState = tightening.knotState;
@@ -203,7 +262,7 @@ export function applyMoveResult(session, { crossingsBefore, crossingsAfter, tigh
   if (crossingsAfter === 0) {
     cleared = true;
     session.status = 'won';
-  } else if (session.modeId === 'time_rush' && session.timeRemainingSec <= 0) {
+  } else if (session.timeLimitSec !== null && session.timeRemainingSec !== null && session.timeRemainingSec <= 0) {
     failed = true;
     failReason = 'timeout';
     session.status = 'failed';

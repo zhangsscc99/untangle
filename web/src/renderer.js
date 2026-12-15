@@ -720,88 +720,90 @@ export class BoardRenderer {
     ctx.restore();
   }
 
-  drawGuideOverlay(ctx, guideMove, nowSec) {
+  /**
+   * Minimalist single-finger gesture for Level 1 tutorial ONLY:
+   * Shows ONLY a gentle pulsing touch circle nudging along the cord (NO dashed arrow, NO target answer ring!).
+   */
+  drawMinimalSwipeGesture(ctx, guideMove, nowSec) {
     if (!guideMove || !guideMove.from || !guideMove.waypoints || guideMove.waypoints.length === 0) return;
     const start = guideMove.from;
     const end = guideMove.waypoints[guideMove.waypoints.length - 1];
-    const mid = guideMove.waypoints.length > 1
-      ? guideMove.waypoints[0]
-      : {
-          x: (start.x + end.x) * 0.5,
-          y: (start.y + end.y) * 0.5 - 26,
-        };
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const distLen = Math.hypot(dx, dy) || 1;
+    // Short subtle nudge (~54px) showing "drag the cord", NEVER pointing out the exact destination!
+    const nudgeLen = Math.min(54, distLen * 0.34);
+    const nx = dx / distLen;
+    const ny = dy / distLen;
 
-    const cycle = (nowSec * 0.52) % 1;
-    const tRaw = Math.max(0, Math.min(1, (cycle - 0.12) / 0.68));
+    const cycle = (nowSec * 0.62) % 1;
+    const tRaw = Math.max(0, Math.min(1, (cycle - 0.14) / 0.64));
     const ease = tRaw < 0.5
       ? 2 * tRaw * tRaw
       : 1 - Math.pow(-2 * tRaw + 2, 2) / 2;
 
-    const u = 1 - ease;
-    const hx = u * u * start.x + 2 * u * ease * mid.x + ease * ease * end.x;
-    const hy = u * u * start.y + 2 * u * ease * mid.y + ease * ease * end.y;
-    const alpha = cycle > 0.85 ? (1 - cycle) / 0.15 : 1;
+    const hx = start.x + nx * nudgeLen * ease;
+    const hy = start.y + ny * nudgeLen * ease;
+    const fadeIn = Math.min(1, cycle / 0.14);
+    const fadeOut = cycle > 0.8 ? Math.max(0, (1 - cycle) / 0.2) : 1;
+    const alpha = fadeIn * fadeOut;
 
     ctx.save();
+    ctx.globalAlpha = alpha;
 
+    // Soft press ripple at grab point
+    if (cycle < 0.35) {
+      const r = 10 + (cycle / 0.35) * 16;
+      ctx.beginPath();
+      ctx.arc(start.x, start.y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(232, 93, 90, ${0.55 * (1 - cycle / 0.35)})`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
+    // Gentle touch-finger halo sliding outward
     ctx.beginPath();
-    ctx.moveTo(start.x, start.y);
-    ctx.quadraticCurveTo(mid.x, mid.y, end.x, end.y);
-    ctx.setLineDash([7, 6]);
-    ctx.lineDashOffset = -nowSec * 24;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
-    ctx.lineWidth = 4.6;
-    ctx.lineCap = 'round';
+    ctx.arc(hx, hy, 14, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(232, 93, 90, 0.78)';
+    ctx.lineWidth = 2;
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(232, 93, 90, 0.88)';
+    ctx.beginPath();
+    ctx.arc(hx, hy, 7.5, 0, Math.PI * 2);
+    ctx.fillStyle = '#FFFFFF';
+    ctx.fill();
+    ctx.lineWidth = 2.2;
+    ctx.strokeStyle = '#E85D5A';
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /**
+   * Paid hint subtle grab-node highlight: highlights ONLY which upper rope segment to loosen
+   * (no full-board dashed arrow or answer-marking ring).
+   */
+  drawHintNodePulse(ctx, guideMove, nowSec) {
+    if (!guideMove || !guideMove.from) return;
+    const pt = guideMove.from;
+    const pulse = (nowSec * 1.5) % 1;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 12 + pulse * 14, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(44, 165, 141, ${0.8 * (1 - pulse)})`;
     ctx.lineWidth = 2.6;
     ctx.stroke();
-    ctx.setLineDash([]);
-
-    const ringPulse = (nowSec * 1.4) % 1;
-    ctx.beginPath();
-    ctx.arc(end.x, end.y, 12 + ringPulse * 10, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(44, 165, 141, ${0.75 * (1 - ringPulse)})`;
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
 
     ctx.beginPath();
-    ctx.arc(end.x, end.y, 8, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, 8, 0, Math.PI * 2);
     ctx.fillStyle = 'rgba(44, 165, 141, 0.25)';
     ctx.fill();
     ctx.strokeStyle = '#2CA58D';
     ctx.lineWidth = 2.2;
     ctx.stroke();
-
-    ctx.globalAlpha = alpha;
-    ctx.beginPath();
-    ctx.arc(hx, hy, 14 + (cycle < 0.2 ? cycle * 35 : 4), 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.32)';
-    ctx.fill();
-    ctx.strokeStyle = 'rgba(232, 93, 90, 0.85)';
-    ctx.lineWidth = 2;
-    ctx.stroke();
-
-    ctx.save();
-    ctx.translate(hx, hy);
-    ctx.shadowColor = 'rgba(0,0,0,0.28)';
-    ctx.shadowBlur = 6;
-    ctx.shadowOffsetY = 3;
-    ctx.beginPath();
-    ctx.arc(0, 0, 9.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#FFFFFF';
-    ctx.fill();
-    ctx.lineWidth = 2.6;
-    ctx.strokeStyle = '#E85D5A';
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(0, 0, 4, 0, Math.PI * 2);
-    ctx.fillStyle = '#E85D5A';
-    ctx.fill();
-    ctx.restore();
-
     ctx.restore();
   }
 
@@ -897,10 +899,7 @@ export class BoardRenderer {
       );
     }
 
-    // 5. Tutorial-ONLY crossing markers (formal levels L4+ stay clean & spoiler-free!)
-    if (showCrossingMarkers) {
-      this.drawTutorialCrossingMarkers(ctx, crossings, nowSec);
-    }
+    // 5. Crossing marker rings are intentionally disabled on ALL levels (no answer-spoiling circles!)
 
     // 6. Cinch / Dead-Knot stress pulse rings
     for (let i = 0; i < this.cinchPulses.length; i++) {
@@ -935,9 +934,13 @@ export class BoardRenderer {
       }
     }
 
-    // 8. Tutorial or Paid-Hint guide overlay
+    // 8. Minimalist Level-1 gesture OR paid-hint upper-rope pulse (no arrows / no answer rings)
     if (guideMove) {
-      this.drawGuideOverlay(ctx, guideMove, nowSec);
+      if (guideMove.kind === 'tutorial_gesture') {
+        this.drawMinimalSwipeGesture(ctx, guideMove, nowSec);
+      } else {
+        this.drawHintNodePulse(ctx, guideMove, nowSec);
+      }
     }
 
     // 9. Sparkle particles

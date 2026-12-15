@@ -10,6 +10,8 @@ import {
   GAME_MODES,
   ACHIEVEMENTS,
   HINT_CONFIG,
+  REVIVE_CONFIG,
+  REWARD_GATE_MODES,
 } from './constants.js';
 import { formatLocalDateKey } from './rng.js';
 import { findCrossings } from './geometry.js';
@@ -57,6 +59,12 @@ import {
   recordLevelRetryOrFail,
   updatePreferences,
 } from './storage.js';
+import {
+  createRewardGate,
+  getDailyReviveStatus,
+  beginRevive,
+  finalizeRewardGateRevive,
+} from './revive.js';
 import { SoundEngine } from './audio.js';
 import { BoardRenderer } from './renderer.js';
 
@@ -122,7 +130,18 @@ const dom = {
   failRushScore: $('fail-rush-score'),
   failRushStages: $('fail-rush-stages'),
   failRushBest: $('fail-rush-best'),
+  failReviveMeta: $('fail-revive-meta'),
   btnFailRetry: $('btn-fail-retry'),
+  btnFailRevive: $('btn-fail-revive'),
+  rewardGateOverlay: $('reward-gate-overlay'),
+  gateTitle: $('gate-title'),
+  gateCountdown: $('gate-countdown'),
+  gateProgressFill: $('gate-progress-fill'),
+  gateNote: $('gate-note'),
+  btnGateCancel: $('btn-gate-cancel'),
+  btnGateClaim: $('btn-gate-claim'),
+  gateModePlaceholder: $('gate-mode-placeholder'),
+  gateModeOff: $('gate-mode-off'),
   btnRestart: $('btn-restart'),
   btnHint: $('btn-hint'),
   hintBtnLabel: $('hint-btn-label'),
@@ -153,6 +172,11 @@ const dom = {
 let save = loadSave();
 const sound = new SoundEngine(save.soundEnabled);
 const renderer = new BoardRenderer(dom.canvas);
+let rewardGate = createRewardGate({
+  mode: save.rewardGateMode || REVIVE_CONFIG.rewardGateDefaultMode,
+  countdownSec: REVIVE_CONFIG.rewardGateCountdownSec,
+  timeoutSec: REVIVE_CONFIG.rewardGateTimeoutSec,
+});
 
 const state = {
   modeId: 'classic',
@@ -174,8 +198,21 @@ const state = {
   parStageId: 1,
   bossId: 1,
   rushTimeOverride: null,
+  classicTimeOverride: null,
+  dateOverride: null,
   rushRunCounter: 1,
 };
+
+function getCurrentDateKey() {
+  return state.dateOverride || formatLocalDateKey();
+}
+
+function isBoardLocked() {
+  if (!state.session) return false;
+  if (state.session.status === 'failed') return true;
+  const gs = rewardGate.getState();
+  return gs.status === 'active' || gs.status === 'completed';
+}
 
 function getCurrentPalette() {
   return PALETTES.find((p) => p.id === save.palette) || PALETTES[0];
@@ -190,6 +227,11 @@ function applyThemeAndPaletteUI() {
   dom.btnSound.textContent = save.soundEnabled ? '🔊' : '🔇';
   dom.pickEarbud.classList.toggle('active', save.theme === 'earbud');
   dom.pickYarn.classList.toggle('active', save.theme === 'yarn');
+  const gMode = rewardGate.getMode();
+  if (dom.gateModePlaceholder && dom.gateModeOff) {
+    dom.gateModePlaceholder.classList.toggle('active', gMode === REWARD_GATE_MODES.PLACEHOLDER);
+    dom.gateModeOff.classList.toggle('active', gMode === REWARD_GATE_MODES.OFF);
+  }
 }
 
 function showBoardToast(message, durationMs = 1850) {
@@ -301,6 +343,9 @@ function updateStatusHUD(nowMs = performance.now()) {
     : `${state.modeId}:${lv.bossId || lv.parStageId || lv.rushStage || lv.zenStage || lv.dailyDate || 1}`;
   dom.app.dataset.crossings = String(state.crossings.length);
   dom.app.dataset.knotState = sess.knotState;
+  const locked = isBoardLocked();
+  dom.app.dataset.boardLocked = String(locked);
+  dom.boardFrame.classList.toggle('board-locked', locked);
 
   if (state.modeId === 'classic') {
     dom.levelBadge.textContent = `第 ${lv.id} 关`;
@@ -337,21 +382,24 @@ function updateStatusHUD(nowMs = performance.now()) {
     dom.statMovesPill.classList.remove('warn', 'danger');
   }
 
-  // Timer & Score pills (Timed Rush)
-  if (state.modeId === 'time_rush') {
+  // Timer pill (Timed Classic L8+ AND Timed Rush) & Score pill (Timed Rush only)
+  if (sess.timeLimitSec !== null && sess.timeRemainingSec !== null) {
     dom.timerPill.classList.remove('hidden');
-    dom.scorePill.classList.remove('hidden');
     const sec = Math.max(0, sess.timeRemainingSec || 0);
     dom.timerCount.textContent = `${sec.toFixed(1)}s`;
     dom.timerPill.classList.toggle('urgent', sec <= 10 && sec > 0);
-    dom.scoreCount.textContent = String(sess.score || 0);
   } else {
     dom.timerPill.classList.add('hidden');
+  }
+  if (state.modeId === 'time_rush') {
+    dom.scorePill.classList.remove('hidden');
+    dom.scoreCount.textContent = String(sess.score || 0);
+  } else {
     dom.scorePill.classList.add('hidden');
   }
 
   // Knot tension / dead-knot indicator (shown on formal levels L4+ and challenge modes)
-  const showKnotPill = !sess.isTutorial && state.crossings.length > 0 && state.modeId !== 'time_rush';
+  const showKnotPill = !sess.isTutorial && state.crossings.length > 0 && state.modeId !== 'time_rush' && sess.timeLimitSec === null;
   dom.knotPill.classList.toggle('hidden', !showKnotPill);
   if (showKnotPill) {
     dom.knotPill.classList.remove('tangled', 'dead_knot');
@@ -425,7 +473,7 @@ function getActiveGuideMove(nowMs) {
   if (state.hintMove && nowMs < state.hintUntilMs) {
     return state.hintMove;
   }
-  // ONLY Level 1 tutorial shows automatic drag guide until first drag!
+  // ONLY Level 1 tutorial shows minimalist single-finger gesture until first drag (no arrows/rings)!
   if (
     state.modeId === 'classic' &&
     state.level &&
@@ -437,6 +485,7 @@ function getActiveGuideMove(nowMs) {
     const rope = state.ropes.find((r) => r.id === first.ropeId);
     if (rope) {
       return {
+        kind: 'tutorial_gesture',
         ropeId: first.ropeId,
         nodeIdx: first.nodeIdx,
         from: { ...rope.nodes[first.nodeIdx] },
@@ -451,8 +500,6 @@ function renderNow(nowMs = performance.now()) {
   if (!state.level || !state.session) return;
   const palette = getCurrentPalette();
   const lv = state.level;
-  // Formal levels (4+) & all challenge modes NEVER display default crossing rings!
-  const showCrossingMarkers = state.modeId === 'classic' && lv.id <= 3;
 
   renderer.render({
     ropes: state.ropes,
@@ -462,7 +509,7 @@ function renderNow(nowMs = performance.now()) {
     palette,
     activeDrag: state.activeDrag,
     guideMove: getActiveGuideMove(nowMs),
-    showCrossingMarkers,
+    showCrossingMarkers: false,
     isBoss: state.modeId === 'boss',
     highlightPegs: state.modeId === 'classic' && lv.newMechanic === 'peg' && !state.hasInteracted,
     highlightLocked: state.modeId === 'classic' && lv.newMechanic === 'locked_rope' && !state.hasInteracted,
@@ -484,8 +531,10 @@ function loadLevelInMode(modeId, levelObj, sessionOptions = {}, { syncUrl = fals
   state.lastUrgentSec = -1;
 
   renderer.clearEffects();
+  rewardGate.reset();
   dom.winOverlay.classList.add('hidden');
   dom.failOverlay.classList.add('hidden');
+  dom.rewardGateOverlay.classList.add('hidden');
   dom.boardToast.classList.add('hidden');
 
   if (syncUrl && modeId === 'classic' && typeof window !== 'undefined' && window.history) {
@@ -505,7 +554,11 @@ function loadLevelInMode(modeId, levelObj, sessionOptions = {}, { syncUrl = fals
 function startCampaignLevel(levelId, options = {}) {
   const clamped = Math.max(1, Math.min(TOTAL_LEVELS, Math.floor(Number(levelId) || 1)));
   const lv = generateLevel(clamped);
-  loadLevelInMode('classic', lv, {}, options);
+  const sessOpts = {};
+  if (lv.timeLimitSec !== null && state.classicTimeOverride !== null) {
+    sessOpts.timeLimitSec = state.classicTimeOverride;
+  }
+  loadLevelInMode('classic', lv, sessOpts, options);
 }
 
 function startParChallenge(stageId = state.parStageId) {
@@ -587,16 +640,69 @@ function restartCurrentLevel({ countAsPenalty = true } = {}) {
   loadLevelInMode(state.modeId, state.level);
 }
 
+function updateFailReviveUI() {
+  const sess = state.session;
+  if (!sess) return;
+  const quota = getDailyReviveStatus(save, getCurrentDateKey());
+  const gateMode = rewardGate.getMode();
+  const benefitLabel = sess.timeLimitSec !== null && sess.moveLimit !== null
+    ? '回满步数并加时，保留当前盘面'
+    : sess.timeLimitSec !== null
+      ? `加时 +${sess.modeId === 'time_rush' ? REVIVE_CONFIG.rushTimeReviveBonusSec : REVIVE_CONFIG.classicTimeReviveBonusSec}s 并保留盘面`
+      : '回满步数并保留当前盘面';
+
+  if (quota.remainingFree > 0) {
+    dom.failReviveMeta.textContent = `今日免费复活：剩余 ${quota.remainingFree}/${quota.dailyQuota} 次 · ${benefitLabel}`;
+    dom.btnFailRevive.textContent = `免费复活 (${quota.remainingFree}/${quota.dailyQuota})`;
+    dom.btnFailRevive.disabled = false;
+  } else if (gateMode === REWARD_GATE_MODES.PLACEHOLDER) {
+    dom.failReviveMeta.textContent = `今日免费复活已用完 (${quota.usedFree}/${quota.dailyQuota}) · 可经占位激励复活`;
+    dom.btnFailRevive.textContent = '复活（激励占位）';
+    dom.btnFailRevive.disabled = false;
+  } else {
+    dom.failReviveMeta.textContent = `今日免费复活已用完 (${quota.usedFree}/${quota.dailyQuota}) · 激励接口已关闭`;
+    dom.btnFailRevive.textContent = '今日复活已用完';
+    dom.btnFailRevive.disabled = true;
+  }
+}
+
+function updateRewardGateUI() {
+  const gs = rewardGate.getState();
+  const pct = Math.round(gs.progress * 100);
+  dom.gateProgressFill.style.width = `${pct}%`;
+
+  if (gs.status === 'completed') {
+    dom.gateTitle.textContent = '复活机会已就绪！';
+    dom.gateCountdown.textContent = '完成 ✓';
+    dom.btnGateClaim.textContent = '领取复活并继续';
+    dom.btnGateClaim.disabled = false;
+  } else {
+    const secCeil = Math.max(1, Math.ceil(gs.remainingSec));
+    dom.gateTitle.textContent = '正在准备复活机会';
+    dom.gateCountdown.textContent = `${secCeil}s`;
+    dom.btnGateClaim.textContent = `等待 ${secCeil}s…`;
+    dom.btnGateClaim.disabled = true;
+  }
+}
+
 function handleModeFailure(failReason) {
   const sess = state.session;
   if (!sess) return;
   sess.status = 'failed';
   sess.failReason = failReason;
 
+  // Immediately drop any active pointer drag and lock board!
+  state.activeDrag = null;
+  dom.canvas.classList.remove('dragging');
+  rewardGate.reset();
+  dom.rewardGateOverlay.classList.add('hidden');
+
   if (state.modeId === 'classic') {
     save = recordLevelRetryOrFail(save, state.level.id);
   }
   sound.playBlocked();
+
+  const remainingCrossings = state.crossings.length;
 
   if (failReason === 'timeout' && state.modeId === 'time_rush') {
     const res = recordTimeRushEnd(save, {
@@ -605,24 +711,102 @@ function handleModeFailure(failReason) {
       maxCombo: sess.maxCombo,
     });
     save = res.save;
-    dom.failEyebrow.textContent = res.isNewHigh ? '🏆 新纪录！时间到' : '⏱️ 冲刺结束';
+    dom.failEyebrow.textContent = res.isNewHigh ? '🏆 新纪录 · 超时' : '⏱️ 超时 · 冲刺结束';
     dom.failTitle.textContent = `连破 ${sess.rushStagesCleared} 局线团！`;
-    dom.failDesc.textContent = `总得分 ${sess.score} · 最高连击 x${Math.max(1, sess.maxCombo)}`;
+    dom.failDesc.textContent = `还差 ${remainingCrossings} 处交叉 · 总得分 ${sess.score} · 最高连击 x${Math.max(1, sess.maxCombo)}`;
     dom.failRushScore.textContent = String(sess.score);
     dom.failRushStages.textContent = String(sess.rushStagesCleared);
     dom.failRushBest.textContent = String(save.timeRushBest.highScore);
     dom.failRushMetrics.classList.remove('hidden');
-    dom.btnFailRetry.textContent = '再来一局 ⏱️';
-  } else {
-    dom.failEyebrow.textContent = state.modeId === 'par_challenge' ? '🎯 超出 Par 步数' : '步数耗尽';
-    dom.failTitle.textContent = '差一点就解开了！';
-    dom.failDesc.textContent = `还剩 ${state.crossings.length} 处交叉，拉紧罚步 ${sess.penaltyMovesTotal} 次，立刻重开一把过！`;
+    dom.btnFailRetry.textContent = '再试一次（免费）';
+  } else if (failReason === 'timeout') {
+    dom.failEyebrow.textContent = '⏱️ 超时';
+    dom.failTitle.textContent = '过关失败';
+    dom.failDesc.textContent = `还差 ${remainingCrossings} 处交叉，倒计时已归零，盘面已锁定。`;
     dom.failRushMetrics.classList.add('hidden');
-    dom.btnFailRetry.textContent = '立刻重开';
+    dom.btnFailRetry.textContent = '再试一次（免费）';
+  } else {
+    dom.failEyebrow.textContent = state.modeId === 'par_challenge' ? '🎯 步数用完 · 超出 Par' : '步数用完';
+    dom.failTitle.textContent = '过关失败';
+    const penaltyNote = sess.penaltyMovesTotal > 0 ? `（含死结罚步 ${sess.penaltyMovesTotal} 次）` : '';
+    dom.failDesc.textContent = `还差 ${remainingCrossings} 处交叉${penaltyNote}，盘面已锁定。`;
+    dom.failRushMetrics.classList.add('hidden');
+    dom.btnFailRetry.textContent = '再试一次（免费）';
   }
 
+  updateFailReviveUI();
   updateStatusHUD();
   dom.failOverlay.classList.remove('hidden');
+}
+
+function handleReviveClick() {
+  const sess = state.session;
+  if (!sess || sess.status !== 'failed') return;
+
+  const res = beginRevive({
+    session: sess,
+    save,
+    dateKey: getCurrentDateKey(),
+    rewardGate,
+  });
+  save = res.save;
+
+  if (res.action === 'revived_free') {
+    dom.failOverlay.classList.add('hidden');
+    dom.rewardGateOverlay.classList.add('hidden');
+    sound.playAchievement();
+    const effect = res.reviveEffect;
+    const msg = effect.movesRefilledTo && effect.timeAddedSec > 0
+      ? `✨ 免费复活！步数回满 +${effect.timeAddedSec}s（保留盘面）`
+      : effect.movesRefilledTo
+        ? `✨ 免费复活！步数已回满（剩余免费 ${res.quotaStatus.remainingFree}/${res.quotaStatus.dailyQuota}）`
+        : `✨ 免费复活！加时 +${effect.timeAddedSec}s（保留盘面）`;
+    renderer.spawnFloatingText(BOARD_W * 0.5, BOARD_H * 0.42, '✨ 复活继续！', '#2CA58D');
+    showBoardToast(msg, 2200);
+    updateStatusHUD();
+    renderNow();
+  } else if (res.action === 'open_reward_gate') {
+    dom.failOverlay.classList.add('hidden');
+    updateRewardGateUI();
+    dom.rewardGateOverlay.classList.remove('hidden');
+    updateStatusHUD();
+  } else if (res.action === 'blocked_gate_off') {
+    sound.playBlocked();
+    showBoardToast('今日免费复活已用完，激励占位已关闭');
+    updateFailReviveUI();
+  }
+}
+
+function handleGateCancel() {
+  rewardGate.cancel('user_cancelled');
+  dom.rewardGateOverlay.classList.add('hidden');
+  updateFailReviveUI();
+  dom.failOverlay.classList.remove('hidden');
+  updateStatusHUD();
+  showBoardToast('已取消，未发放复活机会');
+}
+
+function handleGateClaim() {
+  const sess = state.session;
+  if (!sess || sess.status !== 'failed') return;
+  const res = finalizeRewardGateRevive({
+    session: sess,
+    save,
+    dateKey: getCurrentDateKey(),
+    rewardGate,
+  });
+  if (!res.granted) {
+    sound.playBlocked();
+    return;
+  }
+  save = res.save;
+  dom.rewardGateOverlay.classList.add('hidden');
+  dom.failOverlay.classList.add('hidden');
+  sound.playAchievement();
+  renderer.spawnFloatingText(BOARD_W * 0.5, BOARD_H * 0.42, '✨ 激励复活成功！', '#2CA58D');
+  showBoardToast('✨ 复活成功！步数/时间已补充并保留盘面', 2200);
+  updateStatusHUD();
+  renderNow();
 }
 
 function handleWin() {
@@ -834,6 +1018,7 @@ function triggerHint() {
 
   const dest = targetDest || lv.homeTargets[rope.id] || lv.solvedRopes[rope.id].nodes[targetNodeIdx];
   state.hintMove = {
+    kind: 'hint_pulse',
     ropeId: rope.id,
     nodeIdx: targetNodeIdx,
     from: { ...rope.nodes[targetNodeIdx] },
@@ -842,7 +1027,7 @@ function triggerHint() {
   state.hintUntilMs = nowMs + HINT_CONFIG.durationMs;
 
   if (spent.isFree) {
-    showBoardToast('💡 沿着虚线先松开上层绳身试试！', 2200);
+    showBoardToast('💡 优先松开高亮标记的上层绳身！', 2200);
   } else {
     showBoardToast(`💡 已消耗 1 次提示（剩余 ${spent.hintsRemaining} 次 · 本关最高 ${spent.starCap}★）`, 2400);
   }
@@ -851,7 +1036,7 @@ function triggerHint() {
 
 // Pointer / Touch Drag Handling
 function onPointerDown(e) {
-  if (!state.session || state.session.status !== 'playing' || !state.level) return;
+  if (!state.session || state.session.status !== 'playing' || !state.level || isBoardLocked()) return;
   if (e.button !== undefined && e.button !== 0) return;
 
   const pt = renderer.screenToBoard(e.clientX, e.clientY);
@@ -1241,8 +1426,8 @@ function tick(nowMs) {
       }
     }
 
-    // Live countdown for Timed Rush mode
-    if (state.modeId === 'time_rush' && state.session.status === 'playing') {
+    // Live countdown for ALL timed sessions (Classic L8+ AND Timed Rush)
+    if (state.session.timeLimitSec !== null && state.session.status === 'playing') {
       const res = tickModeTimer(state.session, dt * 0.001);
       dom.timerCount.textContent = `${Math.max(0, res.remainingSec).toFixed(1)}s`;
       dom.timerPill.classList.toggle('urgent', res.remainingSec <= 10 && res.remainingSec > 0);
@@ -1254,6 +1439,13 @@ function tick(nowMs) {
       if (res.expired) {
         handleModeFailure('timeout');
       }
+    }
+
+    // Live countdown for inline pluggable rewardGate placeholder
+    const gateSt = rewardGate.getState();
+    if (gateSt.status === 'active') {
+      rewardGate.tick(dt * 0.001);
+      updateRewardGateUI();
     }
 
     // Update hint cooldown countdown text smoothly
@@ -1299,6 +1491,21 @@ dom.hubTabs.addEventListener('click', (e) => {
 dom.btnRestart.addEventListener('click', () => restartCurrentLevel({ countAsPenalty: true }));
 dom.btnWinRetry.addEventListener('click', () => restartCurrentLevel({ countAsPenalty: false }));
 dom.btnFailRetry.addEventListener('click', () => restartCurrentLevel({ countAsPenalty: false }));
+dom.btnFailRevive.addEventListener('click', handleReviveClick);
+dom.btnGateCancel.addEventListener('click', handleGateCancel);
+dom.btnGateClaim.addEventListener('click', handleGateClaim);
+
+function setRewardGateModeUI(nextMode) {
+  const applied = rewardGate.setMode(nextMode);
+  save = updatePreferences(save, { rewardGateMode: applied });
+  applyThemeAndPaletteUI();
+  if (state.session && state.session.status === 'failed') {
+    updateFailReviveUI();
+  }
+}
+
+dom.gateModePlaceholder.addEventListener('click', () => setRewardGateModeUI(REWARD_GATE_MODES.PLACEHOLDER));
+dom.gateModeOff.addEventListener('click', () => setRewardGateModeUI(REWARD_GATE_MODES.OFF));
 
 function goNextInCurrentMode() {
   if (!state.level) return;
@@ -1406,6 +1613,12 @@ window.__UNTANGLE__ = {
     crossings: state.crossings.length,
     moves: state.session ? state.session.moves : 0,
     moveLimit: state.session ? state.session.moveLimit : null,
+    par: state.level ? (state.level.par ?? state.level.moveLimit ?? null) : null,
+    timeLimitSec: state.session ? state.session.timeLimitSec : null,
+    revivesUsed: state.session ? state.session.revivesUsed : 0,
+    boardLocked: isBoardLocked(),
+    dailyRevive: getDailyReviveStatus(save, getCurrentDateKey()),
+    rewardGate: rewardGate.getState(),
     penaltyMovesTotal: state.session ? state.session.penaltyMovesTotal : 0,
     hintsRemaining: state.session ? state.session.hintsRemaining : 0,
     hintsUsed: state.session ? state.session.hintsUsed : 0,
@@ -1423,6 +1636,14 @@ window.__UNTANGLE__ = {
       nodes: r.nodes.map((n) => ({ x: n.x, y: n.y, z: n.z })),
     })),
     solutionMoves: state.level ? state.level.solutionMoves : [],
+    solvedRopes: state.level
+      ? state.level.solvedRopes.map((r) => ({
+          id: r.id,
+          locked: r.locked,
+          midGrip: r.midGrip,
+          nodes: r.nodes.map((n) => ({ x: n.x, y: n.y })),
+        }))
+      : [],
   }),
   boardToClient: (bx, by) => {
     const rect = dom.canvas.getBoundingClientRect();
@@ -1431,21 +1652,49 @@ window.__UNTANGLE__ = {
       y: rect.top + (by / BOARD_H) * rect.height,
     };
   },
+  setRewardGateMode: (mode) => {
+    setRewardGateModeUI(mode);
+    return rewardGate.getMode();
+  },
+  setDateOverride: (dateKey) => {
+    state.dateOverride = dateKey || null;
+    if (state.session && state.session.status === 'failed') {
+      updateFailReviveUI();
+    }
+    return getDailyReviveStatus(save, getCurrentDateKey());
+  },
 };
 
-// Boot Sequence (supports ?level=N, ?mode=..., ?stage=N, ?time=N)
+// Boot Sequence (supports ?level=N, ?mode=..., ?stage=N, ?time=N, ?rewardGate=off|placeholder, ?gateSec=N)
 function init() {
-  applyThemeAndPaletteUI();
-  resizeBoard();
-
   const params = new URLSearchParams(window.location.search);
   const modeParam = params.get('mode');
   const levelParam = params.get('level');
   const stageParam = params.get('stage');
   const timeParam = params.get('time');
+  const gateParam = params.get('rewardGate');
+  const gateSecParam = params.get('gateSec');
+
+  const initGateMode = gateParam === REWARD_GATE_MODES.OFF || gateParam === REWARD_GATE_MODES.PLACEHOLDER
+    ? gateParam
+    : (save.rewardGateMode || REVIVE_CONFIG.rewardGateDefaultMode);
+  const initGateSec = gateSecParam && !Number.isNaN(Number(gateSecParam))
+    ? Math.max(0.5, Number(gateSecParam))
+    : REVIVE_CONFIG.rewardGateCountdownSec;
+
+  rewardGate = createRewardGate({
+    mode: initGateMode,
+    countdownSec: initGateSec,
+    timeoutSec: REVIVE_CONFIG.rewardGateTimeoutSec,
+  });
+
+  applyThemeAndPaletteUI();
+  resizeBoard();
 
   if (timeParam && !Number.isNaN(Number(timeParam))) {
-    state.rushTimeOverride = Math.max(2, Number(timeParam));
+    const parsedTime = Math.max(2, Number(timeParam));
+    state.rushTimeOverride = parsedTime;
+    state.classicTimeOverride = parsedTime;
   }
 
   if (modeParam && GAME_MODES[modeParam]) {
