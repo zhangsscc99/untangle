@@ -6,6 +6,7 @@ import {
   ROPE_VISUAL_RADIUS,
 } from './constants.js';
 import {
+  computeRopeAABB,
   computeRopeBaseDrawOrder,
   buildOverPassPlan,
 } from './geometry.js';
@@ -35,29 +36,95 @@ function rgbaHex(hex, alpha) {
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
 }
 
-function traceSmoothSubpath(ctx, nodes, startIdx = 0, endIdx = nodes.length - 1, offsetX = 0, offsetY = 0) {
-  if (endIdx <= startIdx) return;
+function disc(ctx, x, y, radius, fill) {
   ctx.beginPath();
-  ctx.moveTo(nodes[startIdx].x + offsetX, nodes[startIdx].y + offsetY);
-  if (endIdx - startIdx === 1) {
-    ctx.lineTo(nodes[endIdx].x + offsetX, nodes[endIdx].y + offsetY);
-    return;
+  ctx.arc(x, y, radius, 0, Math.PI * 2);
+  ctx.fillStyle = fill;
+  ctx.fill();
+}
+
+function dome(ctx, radius, light, body, rim) {
+  const g = ctx.createRadialGradient(-radius * 0.36, -radius * 0.48, 0, 0, 0, radius);
+  g.addColorStop(0, light);
+  g.addColorStop(0.68, body);
+  g.addColorStop(1, rim);
+  disc(ctx, 0, 0, radius, g);
+}
+
+function stroke(ctx, path, width, color, dx = 0, dy = 0) {
+  ctx.translate(dx, dy);
+  ctx.lineWidth = width;
+  ctx.strokeStyle = color;
+  ctx.stroke(path);
+  ctx.translate(-dx, -dy);
+}
+
+function midpoint(a, b) {
+  return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+}
+
+// The same quadratic centerline drives the jacket, sleeve and twist. Carry the
+// distance to the next stitch across nodes, including very short folded spans.
+function ropePaths(rope, width, yarn) {
+  const { nodes, midGrip } = rope;
+  const { minIdx, maxIdx } = getMidGripRange(nodes.length);
+  const body = new Path2D();
+  const ply = new Path2D();
+  const sleeve = new Path2D();
+  const grip = midGrip ? new Path2D() : null;
+  const cuffs = [];
+  const pitch = yarn ? 5.5 : 7;
+  let remaining = pitch / 2;
+  let a = nodes[0];
+  body.moveTo(a.x, a.y);
+  if (midGrip) sleeve.moveTo(a.x, a.y);
+  for (let i = 1; i < nodes.length - 1; i++) {
+    const b = nodes[i];
+    const c = nodes[i + 1];
+    const end = i === nodes.length - 2 ? c : midpoint(b, c);
+    body.quadraticCurveTo(b.x, b.y, end.x, end.y);
+    if (midGrip) {
+      // Split at the control node's smoothed position. The two sleeves,
+      // illuminated grip and end rings follow exactly the same curve.
+      const section = i <= minIdx || i > maxIdx ? sleeve : grip;
+      if (i === minIdx || i === maxIdx) {
+        const left = midpoint(a, b), right = midpoint(b, end);
+        const cuff = midpoint(left, right);
+        cuffs.push(cuff);
+        section.quadraticCurveTo(left.x, left.y, cuff.x, cuff.y);
+        const next = i === minIdx ? grip : sleeve;
+        next.moveTo(cuff.x, cuff.y);
+        next.quadraticCurveTo(right.x, right.y, end.x, end.y);
+      } else {
+        section.quadraticCurveTo(b.x, b.y, end.x, end.y);
+      }
+    }
+
+    let x = a.x, y = a.y;
+    // Flatten for arc-length sampling only. The actual stroke remains a Bézier.
+    for (let step = 1; step <= 10; step++) {
+      const t = step / 10, u = 1 - t;
+      const nx = u * u * a.x + 2 * u * t * b.x + t * t * end.x;
+      const ny = u * u * a.y + 2 * u * t * b.y + t * t * end.y;
+      const length = Math.hypot(nx - x, ny - y);
+      if (length > 0) {
+        const tx = (nx - x) / length, ty = (ny - y) / length;
+        const r = width * 0.46;
+        while (remaining <= length) {
+          const px = x + tx * remaining, py = y + ty * remaining;
+          const dx = (0.54 * tx - ty) * r, dy = (0.54 * ty + tx) * r;
+          ply.moveTo(px - dx, py - dy);
+          ply.quadraticCurveTo(px + 3 * tx, py + 3 * ty, px + dx, py + dy);
+          remaining += pitch;
+        }
+        remaining -= length;
+      }
+      x = nx;
+      y = ny;
+    }
+    a = end;
   }
-  for (let i = startIdx + 1; i < endIdx; i++) {
-    const curr = nodes[i];
-    const next = nodes[i + 1];
-    const mx = (curr.x + next.x) * 0.5 + offsetX;
-    const my = (curr.y + next.y) * 0.5 + offsetY;
-    ctx.quadraticCurveTo(curr.x + offsetX, curr.y + offsetY, mx, my);
-  }
-  const prev = nodes[endIdx - 1];
-  const last = nodes[endIdx];
-  ctx.quadraticCurveTo(
-    (prev.x + last.x) * 0.5 + offsetX,
-    (prev.y + last.y) * 0.5 + offsetY,
-    last.x + offsetX,
-    last.y + offsetY
-  );
+  return { body, ply, sleeve, grip, cuffs };
 }
 
 export class BoardRenderer {
@@ -67,6 +134,7 @@ export class BoardRenderer {
     this.dpr = 1;
     this.scaleX = 1;
     this.scaleY = 1;
+    this.ropeCache = new WeakMap();
     this.bgCache = null;
     this.bgCacheKey = '';
     this.particles = [];
@@ -121,65 +189,42 @@ export class BoardRenderer {
     octx.fillStyle = grad;
     octx.fillRect(0, 0, BOARD_W, BOARD_H);
 
-    // Subtle craft linen weave for Yarn theme
+    // Sparse recessed dots on porcelain, soft linen threads on the yarn board.
     if (theme === 'yarn') {
-      octx.save();
-      octx.strokeStyle = palette.isDark
-        ? 'rgba(255, 240, 210, 0.035)'
-        : 'rgba(138, 106, 68, 0.045)';
-      octx.lineWidth = 1;
-      for (let x = 8; x < BOARD_W; x += 12) {
-        octx.beginPath();
+      octx.strokeStyle = palette.isDark ? '#FFF1CA09' : '#A8775810';
+      octx.lineWidth = 0.65;
+      octx.beginPath();
+      for (let x = 0; x < BOARD_W; x += 6) {
         octx.moveTo(x, 0);
         octx.lineTo(x, BOARD_H);
-        octx.stroke();
       }
-      for (let y = 8; y < BOARD_H; y += 12) {
-        octx.beginPath();
+      for (let y = 0; y < BOARD_H; y += 6) {
         octx.moveTo(0, y);
         octx.lineTo(BOARD_W, y);
-        octx.stroke();
       }
-      octx.restore();
-    } else {
-      // Subtle studio desk grid markings for Earbud theme
-      octx.save();
-      octx.strokeStyle = palette.isDark
-        ? 'rgba(160, 190, 240, 0.04)'
-        : 'rgba(80, 74, 66, 0.035)';
-      octx.lineWidth = 1;
-      for (let x = 30; x < BOARD_W; x += 30) {
-        octx.beginPath();
-        octx.moveTo(x, 14);
-        octx.lineTo(x, BOARD_H - 14);
-        octx.stroke();
-      }
-      for (let y = 30; y < BOARD_H; y += 30) {
-        octx.beginPath();
-        octx.moveTo(14, y);
-        octx.lineTo(BOARD_W - 14, y);
-        octx.stroke();
-      }
-      octx.restore();
+      octx.stroke();
     }
-
-    // Pegboard dot matrix for spatial orientation
-    octx.fillStyle = palette.dotColor;
-    for (let y = 32; y <= BOARD_H - 32; y += 26) {
-      for (let x = 28; x <= BOARD_W - 28; x += 26) {
-        octx.beginPath();
-        octx.arc(x, y, 1.4, 0, Math.PI * 2);
-        octx.fill();
+    for (let y = 30; y < BOARD_H - 16; y += 28) {
+      for (let x = 26; x < BOARD_W; x += 28) {
+        disc(octx, x, y + 0.9, 1.25, palette.isDark ? '#FFFFFF09' : '#FFFFFFCE');
+        disc(octx, x, y, 1.25, palette.dotColor);
       }
     }
+    octx.strokeStyle = palette.isDark ? '#FFFFFF20' : '#B681662B';
+    octx.lineWidth = 1.1;
+    octx.beginPath();
+    octx.roundRect(8, 8, BOARD_W - 16, BOARD_H - 16, 18);
+    octx.setLineDash([3, 4]);
+    octx.lineCap = 'round';
+    octx.stroke();
 
-    // Subtle recessed inner vignette frame
-    octx.strokeStyle = palette.isDark
-      ? 'rgba(255, 255, 255, 0.07)'
-      : 'rgba(120, 102, 82, 0.14)';
-    octx.lineWidth = 2;
-    octx.strokeRect(7, 7, BOARD_W - 14, BOARD_H - 14);
-
+    this.ropeCache = new WeakMap();
+    // One reusable surface for feathering overlapping bridge windows.
+    const bridge = document.createElement('canvas');
+    const diameter = ROPE_VISUAL_RADIUS * 10;
+    bridge.width = Math.ceil(diameter * this.scaleX * this.dpr);
+    bridge.height = Math.ceil(diameter * this.scaleY * this.dpr);
+    this.bridgeCtx = bridge.getContext('2d');
     this.bgCache = off;
     this.bgCacheKey = key;
   }
@@ -306,394 +351,239 @@ export class BoardRenderer {
   }
 
   drawPeg(ctx, peg, theme, palette, highlightPulse = 0) {
+    const { x, y, r } = peg;
     ctx.save();
-
+    ctx.translate(x, y);
     if (highlightPulse > 0) {
       ctx.beginPath();
-      ctx.arc(peg.x, peg.y, peg.r + 7 + highlightPulse * 6, 0, Math.PI * 2);
+      ctx.arc(0, 0, r + 7 + highlightPulse * 6, 0, Math.PI * 2);
       ctx.strokeStyle = `rgba(232, 155, 45, ${0.65 - highlightPulse * 0.45})`;
       ctx.lineWidth = 2.6;
       ctx.stroke();
     }
-
-    // Soft cast shadow
-    ctx.beginPath();
-    ctx.arc(peg.x + 2, peg.y + 3.5, peg.r + 1.2, 0, Math.PI * 2);
-    ctx.fillStyle = palette.isDark ? 'rgba(0,0,0,0.52)' : 'rgba(42,32,20,0.22)';
-    ctx.fill();
-
+    this.drawPinShadow(ctx, r, palette.isDark);
+    disc(ctx, 0, 1.8, r, '#A16B48');
+    dome(ctx, r, '#FFFADE', '#F6CC93', '#BA8053');
     if (theme === 'yarn') {
-      const grad = ctx.createRadialGradient(
-        peg.x - peg.r * 0.35, peg.y - peg.r * 0.35, 1,
-        peg.x, peg.y, peg.r
-      );
-      grad.addColorStop(0, '#E8C594');
-      grad.addColorStop(0.65, '#C4945B');
-      grad.addColorStop(1, '#8D6235');
-      ctx.beginPath();
-      ctx.arc(peg.x, peg.y, peg.r, 0, Math.PI * 2);
-      ctx.fillStyle = grad;
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(peg.x, peg.y, peg.r * 0.56, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(110, 72, 32, 0.32)';
-      ctx.lineWidth = 1.2;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(peg.x, peg.y, 2.4, 0, Math.PI * 2);
-      ctx.fillStyle = '#F6DE9B';
-      ctx.fill();
+      this.drawWoodGrain(ctx, r);
     } else {
-      const grad = ctx.createRadialGradient(
-        peg.x - peg.r * 0.3, peg.y - peg.r * 0.3, 1.5,
-        peg.x, peg.y, peg.r
-      );
-      grad.addColorStop(0, '#F5E2B8');
-      grad.addColorStop(0.55, '#C99E4E');
-      grad.addColorStop(1, '#7D5E26');
-      ctx.beginPath();
-      ctx.arc(peg.x, peg.y, peg.r, 0, Math.PI * 2);
-      ctx.fillStyle = grad;
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(peg.x, peg.y, peg.r - 1.5, 0, Math.PI * 2);
-      ctx.strokeStyle = 'rgba(255, 250, 232, 0.45)';
-      ctx.lineWidth = 1.3;
-      ctx.stroke();
-
-      ctx.beginPath();
-      ctx.moveTo(peg.x - 4.5, peg.y - 2.5);
-      ctx.lineTo(peg.x + 4.5, peg.y + 2.5);
-      ctx.strokeStyle = 'rgba(62, 42, 12, 0.55)';
-      ctx.lineWidth = 1.8;
+      disc(ctx, 0, 0, r - 2, '#FFEDC4');
+      dome(ctx, r - 3, '#FFF6DE', '#F2C78B', '#D69759');
+      ctx.rotate(0.65);
       ctx.lineCap = 'round';
+      for (const [dy, color] of [[1.1, '#FFEDC4'], [0, '#9D6B48']]) {
+        ctx.beginPath();
+        ctx.moveTo(-r * 0.46, dy);
+        ctx.lineTo(r * 0.46, dy);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  drawPinShadow(ctx, r, dark) {
+    const g = ctx.createRadialGradient(1, 3, r * 0.6, 1, 3, r * 1.56);
+    g.addColorStop(0, dark ? '#000B' : '#613D396B');
+    g.addColorStop(1, dark ? '#0000' : '#613D3900');
+    disc(ctx, 1, 3, r * 1.56, g);
+  }
+
+  drawWoodGrain(ctx, r) {
+    ctx.lineWidth = 0.85;
+    ctx.strokeStyle = '#A4673A70';
+    for (const k of [0.28, 0.48, 0.71]) {
+      ctx.beginPath();
+      ctx.ellipse(-0.5, 0, r * k, r * k * 0.84, -0.6, k, 5.9);
       ctx.stroke();
     }
-
-    ctx.restore();
   }
 
   drawEndpoint(ctx, pin, nextNode, color, theme, palette, isLocked = false) {
-    const ang = Math.atan2(nextNode.y - pin.y, nextNode.x - pin.x);
+    const tint = isLocked ? '#E8BF70' : color;
     ctx.save();
     ctx.translate(pin.x, pin.y);
-
-    ctx.beginPath();
-    ctx.arc(1.2, 2.2, 9.2, 0, Math.PI * 2);
-    ctx.fillStyle = palette.isDark ? 'rgba(0,0,0,0.48)' : 'rgba(30,24,18,0.18)';
-    ctx.fill();
-
+    this.drawPinShadow(ctx, 11, palette.isDark);
     if (theme === 'earbud') {
-      ctx.beginPath();
-      ctx.arc(0, 0, 8.6, 0, Math.PI * 2);
-      ctx.fillStyle = palette.isDark ? '#2C3346' : '#E3DDD2';
-      ctx.fill();
-      ctx.strokeStyle = palette.isDark ? '#49536E' : '#B9B0A0';
-      ctx.lineWidth = 1.5;
-      ctx.stroke();
-
+      // Strain relief with metal collar, aligned to the cable.
       ctx.save();
-      ctx.rotate(ang);
-      ctx.fillStyle = isLocked ? '#6E7585' : shadeHex(color, -24);
+      ctx.rotate(Math.atan2(nextNode.y - pin.y, nextNode.x - pin.x));
+      const collar = ctx.createLinearGradient(0, -8, 0, 8);
+      collar.addColorStop(0, '#938795');
+      collar.addColorStop(0.27, '#FFFEF7');
+      collar.addColorStop(0.57, '#DCD9DE');
+      collar.addColorStop(1, '#817781');
+      ctx.fillStyle = collar;
       ctx.beginPath();
-      ctx.roundRect(0, -4.4, 11.5, 8.8, 3.5);
+      ctx.roundRect(3, -7.7, 12, 15.4, 2.4);
       ctx.fill();
-      ctx.fillStyle = '#D8DDE6';
-      ctx.fillRect(1.5, -3.2, 3.2, 6.4);
+      ctx.fillStyle = '#624C642F';
+      ctx.fillRect(12, -7.7, 1, 15.4);
       ctx.restore();
-
-      const capGrad = ctx.createRadialGradient(-2, -2, 0.5, 0, 0, 6);
-      capGrad.addColorStop(0, '#FFFFFF');
-      capGrad.addColorStop(0.55, isLocked ? '#A0A7B5' : '#D5DAE3');
-      capGrad.addColorStop(1, '#7D8494');
-      ctx.beginPath();
-      ctx.arc(0, 0, 5.8, 0, Math.PI * 2);
-      ctx.fillStyle = capGrad;
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(0, 0, 2.6, 0, Math.PI * 2);
-      ctx.fillStyle = isLocked ? '#E5B95C' : color;
-      ctx.fill();
+      disc(ctx, 0, 1.2, 11, '#968995');
+      dome(ctx, 11, '#FFFFFF', '#FFFDF9', '#B4ABB4');
+      disc(ctx, 0, 0, 7.9, '#938895');
+      dome(ctx, 7, '#FFFDFD', tint, shadeHex(tint, -34));
+      disc(ctx, -2.1, -2.7, 1.55, '#FFFFFFBB');
     } else {
-      const woodGrad = ctx.createRadialGradient(-2.5, -2.5, 1, 0, 0, 8.8);
-      woodGrad.addColorStop(0, '#F5DEC0');
-      woodGrad.addColorStop(0.65, '#CFA06A');
-      woodGrad.addColorStop(1, '#946537');
+      disc(ctx, 0, 1.7, 11, '#986545');
+      dome(ctx, 11, '#FFF3DB', '#EFC28D', '#B97B51');
+      this.drawWoodGrain(ctx, 11);
       ctx.beginPath();
-      ctx.arc(0, 0, 8.5, 0, Math.PI * 2);
-      ctx.fillStyle = woodGrad;
-      ctx.fill();
-
-      ctx.beginPath();
-      ctx.arc(0, 0, 5.2, 0, Math.PI * 2);
-      ctx.strokeStyle = isLocked ? '#D4A843' : color;
-      ctx.lineWidth = 2.4;
+      ctx.arc(0, 0, 7.2, 0, 2 * Math.PI);
+      ctx.strokeStyle = shadeHex(tint, -40);
+      ctx.lineWidth = 3.9;
       ctx.stroke();
-
-      ctx.beginPath();
-      ctx.arc(0, 0, 2.1, 0, Math.PI * 2);
-      ctx.fillStyle = '#FFF0BE';
-      ctx.fill();
+      ctx.strokeStyle = tint;
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
     }
-
     ctx.restore();
   }
 
-  /**
-   * Draw rope body stroke (shared between full-rope base pass and local over-crossing bridge pass!).
-   */
-  strokeRopeMaterial(ctx, rope, startIdx, endIdx, color, theme, palette, baseWidth, nowSec, isOverBridge = false) {
-    const nodes = rope.nodes;
-    const activeColor = rope.locked ? (palette.isDark ? '#8B95A8' : '#646D7E') : color;
+  strokeRopeMaterial(ctx, paths, rope, color, w, yarn, dark) {
+    const { body, ply, sleeve } = paths;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
 
-    if (theme === 'earbud') {
-      traceSmoothSubpath(ctx, nodes, startIdx, endIdx);
-      ctx.strokeStyle = shadeHex(activeColor, palette.isDark ? -52 : -48);
-      ctx.lineWidth = baseWidth + 2.4;
-      ctx.stroke();
+    // Nested contours approximate a cylindrical gradient even at hairpins.
+    // Shrinking and shifting the contours moves the key light to the top left.
+    stroke(ctx, body, w + 1.8, shadeHex(color, -53));
+    stroke(ctx, body, w + 1.0, shadeHex(color, -31), -0.08, -0.18);
+    stroke(ctx, body, w, shadeHex(color, -13), -0.23, -0.46);
+    stroke(ctx, body, w * 0.88, color, -0.4, -0.75);
+    stroke(ctx, body, w * 0.73, '#FFFFFF21', -0.62, -1.08);
+    stroke(ctx, body, w * 0.56, '#FFFFFF21', -0.85, -1.45);
+    stroke(ctx, ply, yarn ? 2.25 : 1.1, yarn ? '#48253F54' : '#48253F28');
+    stroke(ctx, ply, yarn ? 1.65 : 0.95, yarn ? '#FFFFFF8C' : '#FFFFFF54', -0.85, -0.8);
+    stroke(ctx, body, w * 0.35, '#FFFFFF26', -1.1, -1.9);
+    stroke(ctx, body, w * 0.14, yarn ? '#FFFFFF18' : '#FFFFFF52', -1.45, -2.35);
 
-      traceSmoothSubpath(ctx, nodes, startIdx, endIdx);
-      ctx.strokeStyle = activeColor;
-      ctx.lineWidth = baseWidth - 0.3;
-      ctx.stroke();
-
-      traceSmoothSubpath(ctx, nodes, startIdx, endIdx, -1.5, -1.5);
-      ctx.strokeStyle = rope.locked
-        ? 'rgba(255, 240, 196, 0.48)'
-        : (isOverBridge ? 'rgba(255, 255, 255, 0.56)' : 'rgba(255, 255, 255, 0.40)');
-      ctx.lineWidth = Math.max(2.2, baseWidth * (isOverBridge ? 0.28 : 0.24));
-      ctx.stroke();
-    } else {
-      traceSmoothSubpath(ctx, nodes, startIdx, endIdx);
-      ctx.strokeStyle = rgbaHex(activeColor, 0.22);
-      ctx.lineWidth = baseWidth + 4.0;
-      ctx.stroke();
-
-      traceSmoothSubpath(ctx, nodes, startIdx, endIdx);
-      ctx.strokeStyle = shadeHex(activeColor, -36);
-      ctx.lineWidth = baseWidth + 1.4;
-      ctx.stroke();
-
-      traceSmoothSubpath(ctx, nodes, startIdx, endIdx);
-      ctx.strokeStyle = activeColor;
-      ctx.lineWidth = baseWidth - 0.5;
-      ctx.stroke();
-
-      ctx.save();
-      const darkPly = shadeHex(activeColor, -44);
-      const lightPly = shadeHex(activeColor, isOverBridge ? 58 : 44);
-      const halfW = baseWidth * 0.36;
-      for (let i = startIdx; i < endIdx; i++) {
-        const a = nodes[i];
-        const b = nodes[i + 1];
-        const segD = Math.hypot(b.x - a.x, b.y - a.y);
-        if (segD < 1) continue;
-        const steps = Math.max(1, Math.round(segD / 6.5));
-        const ang = Math.atan2(b.y - a.y, b.x - a.x);
-        const slant = ang + 0.92;
-        const cosS = Math.cos(slant) * halfW;
-        const sinS = Math.sin(slant) * halfW;
-        for (let s = 0; s < steps; s++) {
-          const t = (s + 0.5) / steps;
-          const px = a.x + (b.x - a.x) * t;
-          const py = a.y + (b.y - a.y) * t;
-
-          ctx.beginPath();
-          ctx.moveTo(px - cosS, py - sinS);
-          ctx.lineTo(px + cosS, py + sinS);
-          ctx.strokeStyle = darkPly;
-          ctx.lineWidth = 1.35;
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.moveTo(px - cosS * 0.7 - 0.8, py - sinS * 0.7 - 0.8);
-          ctx.lineTo(px + cosS * 0.4 - 0.8, py + sinS * 0.4 - 0.8);
-          ctx.strokeStyle = lightPly;
-          ctx.lineWidth = 1.05;
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
-    }
-
-    // Re-apply midGrip sleeves & locked rivets cleanly when inside sub-range
     if (rope.midGrip) {
-      const { minIdx, maxIdx } = getMidGripRange(nodes.length);
-      const sleeveColor = palette.isDark ? 'rgba(18, 22, 34, 0.72)' : 'rgba(54, 58, 68, 0.56)';
-      ctx.save();
-      if (startIdx < minIdx) {
-        traceSmoothSubpath(ctx, nodes, startIdx, Math.min(endIdx, minIdx));
-        ctx.strokeStyle = sleeveColor;
-        ctx.lineWidth = baseWidth + 1.4;
-        ctx.stroke();
+      stroke(ctx, sleeve, w + 1.6, dark ? '#121622B8' : '#37364E85');
+      for (const pt of paths.cuffs) {
+        disc(ctx, pt.x, pt.y, w * 0.57, shadeHex(color, -40));
+        disc(ctx, pt.x, pt.y, w * 0.46, '#FFFDF9');
+        disc(ctx, pt.x, pt.y, w * 0.28, color);
       }
-      if (endIdx > maxIdx) {
-        traceSmoothSubpath(ctx, nodes, Math.max(startIdx, maxIdx), endIdx);
-        ctx.strokeStyle = sleeveColor;
-        ctx.lineWidth = baseWidth + 1.4;
-        ctx.stroke();
-      }
-      const midStart = Math.max(startIdx, minIdx);
-      const midEnd = Math.min(endIdx, maxIdx);
-      if (midEnd > midStart) {
-        const glowAlpha = 0.40 + 0.24 * Math.sin(nowSec * 4.5);
-        traceSmoothSubpath(ctx, nodes, midStart, midEnd);
-        ctx.strokeStyle = `rgba(255, 255, 255, ${glowAlpha})`;
-        ctx.lineWidth = baseWidth + 4.2;
-        ctx.stroke();
-
-        traceSmoothSubpath(ctx, nodes, midStart, midEnd);
-        ctx.strokeStyle = activeColor;
-        ctx.lineWidth = baseWidth - 0.5;
-        ctx.stroke();
-      }
-      for (const idx of [minIdx, maxIdx]) {
-        if (idx >= startIdx && idx <= endIdx) {
-          const pt = nodes[idx];
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, baseWidth * 0.55, 0, Math.PI * 2);
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fill();
-          ctx.strokeStyle = shadeHex(activeColor, -35);
-          ctx.lineWidth = 1.5;
-          ctx.stroke();
-        }
-      }
-      ctx.restore();
     }
-
     if (rope.locked) {
-      ctx.save();
       for (const idx of [5, 10, 15]) {
-        if (idx >= startIdx && idx <= endIdx) {
-          const pt = nodes[idx];
-          ctx.beginPath();
-          ctx.arc(pt.x, pt.y, 5.2, 0, Math.PI * 2);
-          ctx.fillStyle = '#E8C068';
-          ctx.fill();
-          ctx.strokeStyle = '#58441E';
-          ctx.lineWidth = 1.6;
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.arc(pt.x - 1.2, pt.y - 1.2, 1.5, 0, Math.PI * 2);
-          ctx.fillStyle = '#FFF6D6';
-          ctx.fill();
-        }
+        const pt = rope.nodes[idx];
+        disc(ctx, pt.x, pt.y, 5.8, '#735440');
+        disc(ctx, pt.x, pt.y, 4.6, '#E8C068');
+        disc(ctx, pt.x - 1.2, pt.y - 1.2, 1.6, '#FFF6D6');
       }
-      ctx.restore();
     }
   }
 
-  drawRope(ctx, rope, color, theme, palette, options = {}) {
-    const {
-      isDragging = false,
-      isDimmed = false,
-      isHighlighted = false,
-      nowSec = 0,
-      winGlow = 0,
-    } = options;
-    const nodes = rope.nodes;
-    const last = nodes.length - 1;
-    const baseWidth = ROPE_VISUAL_RADIUS * 2 * (isDragging ? 1.07 : 1.0);
-    const activeColor = rope.locked ? (palette.isDark ? '#8B95A8' : '#646D7E') : color;
-
-    ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    if (isDimmed) ctx.globalAlpha = 0.84;
-
-    // 1. Soft board drop shadow (elevated when lifted/dragged!)
-    ctx.save();
-    traceSmoothSubpath(
-      ctx,
-      nodes,
-      0,
-      last,
-      isDragging ? 2.5 : 1.4,
-      isDragging ? 7.8 : 3.2
-    );
-    ctx.strokeStyle = palette.isDark
-      ? `rgba(0, 0, 0, ${isDragging ? 0.58 : 0.42})`
-      : `rgba(38, 28, 18, ${isDragging ? 0.30 : 0.17})`;
-    ctx.lineWidth = baseWidth + (isDragging ? 3.8 : 1.6);
-    ctx.stroke();
-    ctx.restore();
-
-    // Optional highlight aura (tutorial / win celebration)
-    if (isHighlighted || winGlow > 0) {
-      const pulse = 0.35 + 0.25 * Math.sin(nowSec * 5.2);
-      traceSmoothSubpath(ctx, nodes, 0, last);
-      ctx.strokeStyle = winGlow > 0
-        ? `rgba(255, 218, 92, ${Math.min(0.65, winGlow * 0.6)})`
-        : rgbaHex(activeColor, pulse);
-      ctx.lineWidth = baseWidth + 9;
-      ctx.stroke();
+  // Cache only the bounds of each rope, snapped to device pixels. The bridge
+  // samples the very same pixels as the base pass, including braided details.
+  ropeLayer(rope, theme, palette, dragging, dimmed) {
+    const sx = this.scaleX * this.dpr, sy = this.scaleY * this.dpr;
+    const width = ROPE_VISUAL_RADIUS * 2 * (dragging ? 1.07 : 1);
+    const { nodes } = rope;
+    const old = this.ropeCache.get(rope);
+    if (old && old.width === width && old.dimmed === dimmed &&
+        nodes.every((p, i) => old.xy[2 * i] === p.x && old.xy[2 * i + 1] === p.y)) {
+      return old;
     }
 
-    this.strokeRopeMaterial(ctx, rope, 0, last, color, theme, palette, baseWidth, nowSec, false);
-
-    ctx.restore();
+    const { minX, minY, maxX, maxY } = computeRopeAABB(nodes);
+    const left = Math.floor((minX - 12) * sx), top = Math.floor((minY - 12) * sy);
+    const w = Math.ceil((maxX + 12) * sx) - left, h = Math.ceil((maxY + 12) * sy) - top;
+    const canvas = old?.canvas || document.createElement('canvas');
+    // Leave spare room during drags to avoid reallocating on every move.
+    if (!old || w > canvas.width || h > canvas.height) {
+      canvas.width = Math.max(old?.canvas.width || 0, w + Math.ceil(32 * sx));
+      canvas.height = Math.max(old?.canvas.height || 0, h + Math.ceil(32 * sy));
+    }
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(sx, 0, 0, sy, -left, -top);
+    ctx.clearRect(left / sx, top / sy, canvas.width / sx, canvas.height / sy);
+    const color = rope.locked ? (palette.isDark ? '#8B95A8' : '#74798A')
+      : palette.colors[rope.colorIndex % palette.colors.length];
+    const yarn = theme === 'yarn';
+    const paths = ropePaths(rope, width, yarn);
+    this.strokeRopeMaterial(ctx, paths, rope, color, width, yarn, palette.isDark);
+    // Keep the silhouette opaque so the under-strand never bleeds through.
+    if (dimmed) {
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.fillStyle = palette.isDark ? '#16182936' : '#FFFAF32B';
+      ctx.fillRect(left / sx, top / sy, w / sx, h / sy);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+    const layer = {
+      canvas, paths, width, color, dimmed, left, top, w, h,
+      xy: nodes.flatMap(({ x, y }) => [x, y]),
+    };
+    this.ropeCache.set(rope, layer);
+    return layer;
   }
 
-  /**
-   * True Over/Under Weave Occlusion Bridge:
-   * Clips tightly around each crossing point, casts a crisp contact shadow from the over-rope
-   * onto the under-rope, and re-strokes the over-rope arch cleanly on top so players can visually
-   * trace which cord passes OVER vs UNDER!
-   */
-  drawCrossingOverBridge(ctx, patch, ropes, theme, palette, activeDrag, nowSec) {
-    const overRope = ropes[patch.overRopeIndex];
-    if (!overRope) return;
-    const isDragging = Boolean(activeDrag && activeDrag.ropeIndex === patch.overRopeIndex);
-    const isDimmed = Boolean(activeDrag && activeDrag.ropeIndex >= 0 && !isDragging);
-    const baseWidth = ROPE_VISUAL_RADIUS * 2 * (isDragging ? 1.07 : 1.0);
-    const color = palette.colors[overRope.colorIndex % palette.colors.length];
+  drawRope(ctx, layer, palette, dragging, highlighted, nowSec, winGlow) {
+    const { canvas, paths, width, color, left, top, w, h } = layer;
+    const sx = this.scaleX * this.dpr, sy = this.scaleY * this.dpr;
+    const shadow = palette.isDark ? '#000000' : '#623D47';
+    const opacity = palette.isDark ? 2.1 : 1;
+    const drop = dragging ? 7 : 3;
+    stroke(ctx, paths.body, width + 11, rgbaHex(shadow, 0.022 * opacity), 1.6, drop + 1);
+    stroke(ctx, paths.body, width + 8, rgbaHex(shadow, 0.034 * opacity), 1.4, drop + 0.5);
+    stroke(ctx, paths.body, width + 5, rgbaHex(shadow, 0.05 * opacity), 1.2, drop);
+    stroke(ctx, paths.body, width + 3, rgbaHex(shadow, 0.06 * opacity), 1, drop - 0.4);
+    stroke(ctx, paths.body, width + 1, rgbaHex(shadow, 0.08 * opacity), 0.7, drop - 0.8);
+    if (highlighted || winGlow > 0) {
+      const glow = winGlow > 0
+        ? rgbaHex('#FFDA5C', Math.min(0.65, winGlow * 0.6))
+        : rgbaHex(color, 0.26 + 0.15 * Math.sin(nowSec * 5.2));
+      stroke(ctx, paths.body, width + 10, glow);
+    }
+    if (paths.grip) {
+      stroke(ctx, paths.grip, width + 7, rgbaHex('#FFFFFF', 0.58 + 0.29 * Math.sin(nowSec * 4.5)));
+    }
+    ctx.drawImage(canvas, 0, 0, w, h, left / sx, top / sy, w / sx, h / sy);
+  }
 
+  drawCrossingOverBridge(ctx, patch, layer, dark) {
+    const { x, y, crossing } = patch;
+    const { canvas, left, top } = layer;
+    const sx = this.scaleX * this.dpr, sy = this.scaleY * this.dpr;
+    // Shallow intersections need a longer overlap. Fade the contact shadow
+    // before the clip boundary so it never leaves a hard disk on the board.
+    const angle = Math.abs(Math.sin(crossing.overAngle - crossing.underAngle));
+    const r = ROPE_VISUAL_RADIUS * (3 + 1.8 * (1 - angle));
+    const shadow = ctx.createRadialGradient(x + 0.6, y + 1.6, 4, x, y, r * 0.88);
+    const ink = dark ? '#000000' : '#442336';
+    const alpha = patch.contactShadowOpacity * (dark ? 1.55 : 0.92);
+    shadow.addColorStop(0, rgbaHex(ink, alpha));
+    shadow.addColorStop(0.44, rgbaHex(ink, alpha * 0.56));
+    shadow.addColorStop(1, rgbaHex(ink, 0));
     ctx.save();
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    if (isDimmed) ctx.globalAlpha = 0.88;
-
-    // Circular bridge clip centered at the crossing point
     ctx.beginPath();
-    ctx.arc(patch.x, patch.y, ROPE_VISUAL_RADIUS * 3.15, 0, Math.PI * 2);
+    ctx.arc(x, y, r, 0, 2 * Math.PI);
     ctx.clip();
-
-    // 1. Wide soft contact shadow cast by over-rope onto under-rope (ambient occlusion!)
-    traceSmoothSubpath(ctx, overRope.nodes, patch.startNode, patch.endNode, 1.4, 2.4);
-    ctx.strokeStyle = palette.isDark
-      ? `rgba(0, 0, 0, ${Math.min(0.85, patch.contactShadowOpacity + 0.34)})`
-      : `rgba(26, 18, 12, ${patch.contactShadowOpacity + 0.08})`;
-    ctx.lineWidth = baseWidth + 7.4;
-    ctx.stroke();
-
-    // 2. Tight dark contact crease right along the over-rope edge for razor-sharp depth separation
-    traceSmoothSubpath(ctx, overRope.nodes, patch.startNode, patch.endNode, 0, 0.8);
-    ctx.strokeStyle = palette.isDark
-      ? 'rgba(0, 0, 0, 0.72)'
-      : 'rgba(24, 16, 10, 0.36)';
-    ctx.lineWidth = baseWidth + 4.4;
-    ctx.stroke();
-
-    // 3. Re-render the over-rope arch crisply ON TOP of the under-rope
-    this.strokeRopeMaterial(
-      ctx,
-      overRope,
-      patch.startNode,
-      patch.endNode,
-      color,
-      theme,
-      palette,
-      baseWidth,
-      nowSec,
-      true
-    );
-
+    ctx.globalAlpha = 0.38;
+    stroke(ctx, layer.paths.body, layer.width + 12, shadow, 0.5, 1);
+    ctx.globalAlpha = 0.7;
+    stroke(ctx, layer.paths.body, layer.width + 7, shadow, 0.3, 0.6);
+    ctx.globalAlpha = 1;
+    const dx = Math.floor((x - r) * sx), dy = Math.floor((y - r) * sy);
+    const w = Math.ceil(r * 2 * sx) + 1, h = Math.ceil(r * 2 * sy) + 1;
+    // Preserve full opacity at the crossing, fading only the outer band.
+    // Otherwise a neighboring bridge in a dense knot can end in a hard cut.
+    const bridge = this.bridgeCtx;
+    bridge.clearRect(0, 0, w, h);
+    bridge.drawImage(canvas, dx - left, dy - top, w, h, 0, 0, w, h);
+    const cx = x * sx - dx, cy = y * sy - dy;
+    const mask = bridge.createRadialGradient(cx, cy, r * sx * 0.55, cx, cy, r * sx);
+    mask.addColorStop(0, '#000');
+    mask.addColorStop(1, '#0000');
+    bridge.globalCompositeOperation = 'destination-in';
+    bridge.fillStyle = mask;
+    bridge.fillRect(0, 0, w, h);
+    bridge.globalCompositeOperation = 'source-over';
+    ctx.drawImage(bridge.canvas, 0, 0, w, h, dx / sx, dy / sy, w / sx, h / sy);
     ctx.restore();
   }
 
@@ -711,9 +601,9 @@ export class BoardRenderer {
       const radius = 9 + pulse * 2.5;
       ctx.beginPath();
       ctx.arc(c.x, c.y, radius, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(232, 93, 90, ${0.12 + pulse * 0.08})`;
+      ctx.fillStyle = `rgba(190, 87, 120, ${0.05 + pulse * 0.03})`;
       ctx.fill();
-      ctx.strokeStyle = `rgba(232, 93, 90, ${0.46 + pulse * 0.22})`;
+      ctx.strokeStyle = `rgba(190, 87, 120, ${0.4 + pulse * 0.2})`;
       ctx.lineWidth = 1.5;
       ctx.stroke();
     }
@@ -756,7 +646,7 @@ export class BoardRenderer {
       const r = 10 + (cycle / 0.35) * 16;
       ctx.beginPath();
       ctx.arc(start.x, start.y, r, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(232, 93, 90, ${0.55 * (1 - cycle / 0.35)})`;
+      ctx.strokeStyle = `rgba(214, 99, 136, ${0.55 * (1 - cycle / 0.35)})`;
       ctx.lineWidth = 2;
       ctx.stroke();
     }
@@ -764,18 +654,18 @@ export class BoardRenderer {
     // Gentle touch-finger halo sliding outward
     ctx.beginPath();
     ctx.arc(hx, hy, 14, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(232, 93, 90, 0.78)';
+    ctx.strokeStyle = 'rgba(219, 115, 145, 0.8)';
     ctx.lineWidth = 2;
     ctx.stroke();
 
     ctx.beginPath();
     ctx.arc(hx, hy, 7.5, 0, Math.PI * 2);
-    ctx.fillStyle = '#FFFFFF';
+    ctx.fillStyle = '#FFFEFB';
     ctx.fill();
     ctx.lineWidth = 2.2;
-    ctx.strokeStyle = '#E85D5A';
+    ctx.strokeStyle = '#D66388';
     ctx.stroke();
 
     ctx.restore();
@@ -793,16 +683,105 @@ export class BoardRenderer {
     ctx.save();
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, 12 + pulse * 14, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(44, 165, 141, ${0.8 * (1 - pulse)})`;
+    ctx.strokeStyle = `rgba(98, 182, 159, ${0.8 * (1 - pulse)})`;
     ctx.lineWidth = 2.6;
     ctx.stroke();
 
     ctx.beginPath();
     ctx.arc(pt.x, pt.y, 8, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(44, 165, 141, 0.25)';
+    ctx.fillStyle = 'rgba(131, 214, 188, 0.28)';
     ctx.fill();
-    ctx.strokeStyle = '#2CA58D';
+    ctx.strokeStyle = '#347C70';
     ctx.lineWidth = 2.2;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  drawGuideOverlay(ctx, guideMove, nowSec) {
+    if (!guideMove || !guideMove.from || !guideMove.waypoints || guideMove.waypoints.length === 0) return;
+    const start = guideMove.from;
+    const end = guideMove.waypoints[guideMove.waypoints.length - 1];
+    const mid = guideMove.waypoints.length > 1
+      ? guideMove.waypoints[0]
+      : {
+          x: (start.x + end.x) * 0.5,
+          y: (start.y + end.y) * 0.5 - 26,
+        };
+
+    const cycle = (nowSec * 0.52) % 1;
+    const tRaw = Math.max(0, Math.min(1, (cycle - 0.12) / 0.68));
+    const ease = tRaw < 0.5
+      ? 2 * tRaw * tRaw
+      : 1 - Math.pow(-2 * tRaw + 2, 2) / 2;
+
+    const u = 1 - ease;
+    const hx = u * u * start.x + 2 * u * ease * mid.x + ease * ease * end.x;
+    const hy = u * u * start.y + 2 * u * ease * mid.y + ease * ease * end.y;
+    const alpha = cycle > 0.85 ? (1 - cycle) / 0.15 : 1;
+
+    ctx.save();
+
+    ctx.beginPath();
+    ctx.moveTo(start.x, start.y);
+    ctx.quadraticCurveTo(mid.x, mid.y, end.x, end.y);
+    ctx.setLineDash([7, 6]);
+    ctx.lineDashOffset = -nowSec * 24;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
+    ctx.lineWidth = 4.6;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    ctx.strokeStyle = '#D66388';
+    ctx.lineWidth = 2.6;
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const ringPulse = (nowSec * 1.4) % 1;
+    ctx.beginPath();
+    ctx.arc(end.x, end.y, 12 + ringPulse * 10, 0, Math.PI * 2);
+    ctx.strokeStyle = `rgba(98, 182, 159, ${0.75 * (1 - ringPulse)})`;
+    ctx.lineWidth = 2.4;
+    ctx.stroke();
+
+    // Indicate the direction even when the animated hand is between cycles.
+    ctx.save();
+    ctx.translate(end.x, end.y);
+    ctx.rotate(Math.atan2(end.y - mid.y, end.x - mid.x));
+    disc(ctx, 0, 0, 11, '#FFFFFF');
+    disc(ctx, 0, 0, 9.6, '#62B69F');
+    ctx.beginPath();
+    ctx.moveTo(-1.8, -4);
+    ctx.lineTo(2.4, 0);
+    ctx.lineTo(-1.8, 4);
+    ctx.lineWidth = 2.4;
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.globalAlpha = alpha;
+    ctx.translate(hx, hy);
+    const radius = 12 + Math.min(1, cycle * 6) * 4;
+    disc(ctx, 0, 0, radius, '#FFFFFF72');
+    ctx.strokeStyle = '#DB7391';
+    ctx.lineWidth = 1.7;
+    ctx.stroke();
+    disc(ctx, 0, 0, 6, '#DE7797');
+    ctx.rotate(-0.38);
+    ctx.shadowColor = 'rgba(84, 45, 63, 0.21)';
+    ctx.shadowBlur = 5;
+    ctx.shadowOffsetY = 3;
+    const hand = new Path2D(
+      'M-3.7 15V3a3.7 3.7 0 0 1 7.4 0v8q3.2-3 6.4 1q4-1.7 6 2' +
+      'q6.4-1 5.1 8l-1.6 8q-1 4-5 4H4q-3 0-5.5-3L-12 19q-3-5 2-6q2-0.5 6.3 4Z'
+    );
+    ctx.fillStyle = '#FFFEFB';
+    ctx.fill(hand);
+    ctx.shadowColor = 'transparent';
+    stroke(ctx, hand, 1.9, '#715268');
+    ctx.beginPath();
+    ctx.roundRect(-0.5, 31, 20, 6, 3);
+    ctx.fillStyle = '#FFBDCF';
+    ctx.fill();
     ctx.stroke();
     ctx.restore();
   }
@@ -858,29 +837,22 @@ export class BoardRenderer {
     const drawOrder = computeRopeBaseDrawOrder(ropes, activeIdx);
     const winGlow = this.winAnimTime > 0 ? Math.max(0, 1.1 - this.winAnimTime * 0.7) : 0;
 
-    for (let i = 0; i < drawOrder.length; i++) {
-      const { rope: r, index: idx } = drawOrder[i];
-      const color = palette.colors[r.colorIndex % palette.colors.length];
-      const isDragging = idx === activeIdx;
-      const isDimmed = activeIdx >= 0 && !isDragging;
-      const isHighlighted =
-        (guideMove && guideMove.ropeId === r.id) ||
-        (highlightLocked && r.locked);
-
-      this.drawRope(ctx, r, color, theme, palette, {
-        isDragging,
-        isDimmed,
-        isHighlighted,
-        nowSec,
-        winGlow,
-      });
+    const layers = [];
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const { rope, index } of drawOrder) {
+      const dragging = index === activeIdx;
+      const highlighted = guideMove?.ropeId === rope.id || (highlightLocked && rope.locked);
+      const layer = this.ropeLayer(rope, theme, palette, dragging, activeIdx >= 0 && !dragging);
+      layers[index] = layer;
+      this.drawRope(ctx, layer, palette, dragging, highlighted, nowSec, winGlow);
     }
 
-    // 3. True Over/Under Weave Occlusion & Contact Shadow Pass!
+    // 3. Paint the local bridges in elevation order.
     const overPassPlan = buildOverPassPlan(ropes, crossings, activeIdx);
     this.lastOverPassCount = overPassPlan.length;
-    for (let i = 0; i < overPassPlan.length; i++) {
-      this.drawCrossingOverBridge(ctx, overPassPlan[i], ropes, theme, palette, activeDrag, nowSec);
+    for (const patch of overPassPlan) {
+      this.drawCrossingOverBridge(ctx, patch, layers[patch.overRopeIndex], palette.isDark);
     }
 
     // 4. Draw endpoints (3.5mm jacks or wooden pins) cleanly on top

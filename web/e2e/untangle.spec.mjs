@@ -75,7 +75,34 @@ async function burnMovesToFail(page) {
 }
 
 async function solveCurrentBoardWithRealDrags(page) {
-  // First try replaying solutionMoves if still applicable, then sweep each draggable rope's nodes to solvedRopes
+  // First try replaying solutionMoves from current live node positions (respecting top-to-bottom weave order),
+  // then sweep each draggable rope's nodes to solvedRopes if any crossings remain.
+  const initial = await page.evaluate(() => window.__UNTANGLE__.getState());
+  for (const mv of initial.solutionMoves || []) {
+    const cur = await page.evaluate(() => window.__UNTANGLE__.getState());
+    if (cur.crossings === 0 || cur.status !== 'playing') return;
+    const rope = cur.ropes.find((r) => r.id === mv.ropeId);
+    if (!rope || rope.locked) continue;
+    const idx = typeof mv.nodeIdx === 'number' ? mv.nodeIdx : 10;
+    const from = rope.nodes[idx] || mv.from;
+    const waypoints = mv.waypoints || [];
+    if (waypoints.length === 0) continue;
+    const lastWp = waypoints[waypoints.length - 1];
+    if (Math.hypot(lastWp.x - from.x, lastWp.y - from.y) < 8) continue;
+
+    const coords = await page.evaluate(({ fx, fy, wps }) => ({
+      start: window.__UNTANGLE__.boardToClient(fx, fy),
+      points: wps.map((p) => window.__UNTANGLE__.boardToClient(p.x, p.y)),
+    }), { fx: from.x, fy: from.y, wps: waypoints });
+
+    await page.mouse.move(coords.start.x, coords.start.y);
+    await page.mouse.down();
+    for (const pt of coords.points) {
+      await page.mouse.move(pt.x, pt.y, { steps: 12 });
+    }
+    await page.mouse.up();
+  }
+
   for (let pass = 0; pass < 2; pass++) {
     const st = await page.evaluate(() => window.__UNTANGLE__.getState());
     if (st.crossings === 0 || st.status !== 'playing') return;
@@ -435,4 +462,104 @@ test('Multi-mode ribbon entries (Boss, Zen, Daily, Theme toggle) and costed hint
   await page.getByTestId('mode-tab-daily').click();
   await expect(page.locator('#app')).toHaveAttribute('data-mode', 'daily');
   await expect(page.getByTestId('level-badge')).toHaveText('每日一关');
+});
+
+test('Par Challenge move-limit enforcement triggers fail overlay when moves run out', async ({ page }) => {
+  await page.goto(`${baseUrl}/?mode=par_challenge&stage=1`, { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#app')).toHaveAttribute('data-mode', 'par_challenge');
+  await expect(page.getByTestId('level-badge')).toHaveText('限步 #1');
+
+  const init = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(init.moveLimit).toBeGreaterThanOrEqual(5);
+
+  // Perform deliberate small non-solving drags near center until moveLimit is reached
+  for (let step = 0; step < init.moveLimit + 1; step++) {
+    const cur = await page.evaluate(() => window.__UNTANGLE__.getState());
+    if (cur.status !== 'playing') break;
+
+    const coords = await page.evaluate((s) => {
+      const st = window.__UNTANGLE__.getState();
+      const rope = st.ropes.find((r) => !r.locked);
+      const pt = rope.nodes[10];
+      const dx = (s % 2 === 0 ? 22 : -22);
+      const dy = (s % 2 === 0 ? 18 : -18);
+      return {
+        start: window.__UNTANGLE__.boardToClient(pt.x, pt.y),
+        end: window.__UNTANGLE__.boardToClient(
+          Math.max(40, Math.min(320, pt.x + dx)),
+          Math.max(60, Math.min(420, pt.y + dy))
+        ),
+      };
+    }, step);
+
+    await page.mouse.move(coords.start.x, coords.start.y);
+    await page.mouse.down();
+    await page.mouse.move(coords.end.x, coords.end.y, { steps: 6 });
+    await page.mouse.up();
+  }
+
+  await expect(page.getByTestId('fail-overlay')).toBeVisible();
+  await expect(page.locator('#app')).toHaveAttribute('data-state', 'failed');
+  const failedState = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(failedState.failReason).toBe('out_of_moves');
+
+  // Instant retry resets cleanly
+  await page.getByTestId('btn-fail-retry').click();
+  await expect(page.getByTestId('fail-overlay')).toBeHidden();
+  await expect(page.locator('#app')).toHaveAttribute('data-state', 'playing');
+});
+
+test('Timed Rush countdown enforcement triggers timeout fail overlay with score summary', async ({ page }) => {
+  await page.goto(`${baseUrl}/?mode=time_rush&time=2`, { waitUntil: 'domcontentloaded' });
+  await expect(page.locator('#app')).toHaveAttribute('data-mode', 'time_rush');
+  await expect(page.getByTestId('timer-pill')).toBeVisible();
+  await expect(page.getByTestId('fail-overlay')).toBeHidden();
+
+  // Wait for 2-second countdown to expire naturally in requestAnimationFrame
+  await expect(page.getByTestId('fail-overlay')).toBeVisible({ timeout: 5000 });
+  await expect(page.locator('#app')).toHaveAttribute('data-state', 'failed');
+  await expect(page.getByTestId('fail-eyebrow')).toContainText('冲刺结束');
+
+  const endState = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(endState.failReason).toBe('timeout');
+  expect(endState.timeRemainingSec).toBe(0);
+});
+
+test('Default Level 12 canvas shows five bright, low-saturation macaron hues', async ({ page }) => {
+  await page.goto(`${baseUrl}/?level=12`);
+  await expect(page.getByTestId('level-badge')).toHaveText('第 12 关');
+
+  // Read the rendered board including highlights, edges, pegs and shadows.
+  // Use absolute RGB chroma to exclude warm whites without biasing toward pastels.
+  const colors = await page.getByTestId('game-canvas').evaluate((canvas) => {
+    const { width, height } = canvas;
+    const { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
+    const hues = [345, 204, 161, 43, 260]; // strawberry, sky, mint, butter, lavender
+    const bins = hues.map(() => 0);
+    let chromatic = 0, pastel = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const max = Math.max(r, g, b);
+      const chroma = max - Math.min(r, g, b);
+      if (chroma < 32) continue;
+      chromatic++;
+      const saturation = chroma / max, value = max / 255;
+      if (saturation > 0.50 || value < 0.78) continue;
+      pastel++;
+      const hue = 60 * (max === r ? (g - b) / chroma
+        : max === g ? (b - r) / chroma + 2 : (r - g) / chroma + 4);
+      for (let j = 0; j < hues.length; j++) {
+        const distance = Math.abs((hue - hues[j] + 540) % 360 - 180);
+        if (distance < 16) bins[j]++;
+      }
+    }
+    return {
+      coverage: chromatic / (width * height),
+      pastelShare: pastel / chromatic,
+      hueShares: bins.map((count) => count / chromatic),
+    };
+  });
+  expect(colors.coverage).toBeGreaterThan(0.09);
+  expect(colors.pastelShare).toBeGreaterThan(0.72);
+  for (const share of colors.hueShares) expect(share).toBeGreaterThan(0.06);
 });

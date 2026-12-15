@@ -222,9 +222,9 @@ function applyThemeAndPaletteUI() {
   const palette = getCurrentPalette();
   const theme = THEMES[save.theme] || THEMES.earbud;
   document.body.classList.toggle('theme-dark', Boolean(palette.isDark));
-  dom.themeIcon.textContent = theme.icon;
+  dom.themeIcon.dataset.theme = theme.id;
   dom.themeLabel.textContent = theme.name;
-  dom.btnSound.textContent = save.soundEnabled ? '🔊' : '🔇';
+  dom.btnSound.setAttribute('aria-pressed', String(save.soundEnabled));
   dom.pickEarbud.classList.toggle('active', save.theme === 'earbud');
   dom.pickYarn.classList.toggle('active', save.theme === 'yarn');
   const gMode = rewardGate.getMode();
@@ -405,12 +405,12 @@ function updateStatusHUD(nowMs = performance.now()) {
     dom.knotPill.classList.remove('tangled', 'dead_knot');
     if (sess.knotState === 'dead_knot') {
       dom.knotPill.classList.add('dead_knot');
-      dom.knotLabel.textContent = '🪢 死结收紧!';
+      dom.knotLabel.textContent = '死结收紧!';
     } else if (sess.knotState === 'tightened' || sess.knotState === 'tangled') {
       dom.knotPill.classList.add('tangled');
-      dom.knotLabel.textContent = '🪢 缠结紧绷';
+      dom.knotLabel.textContent = '缠结紧绷';
     } else {
-      dom.knotLabel.textContent = '🪢 线团松动';
+      dom.knotLabel.textContent = '线团松动';
     }
   }
 

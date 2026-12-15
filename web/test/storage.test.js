@@ -23,7 +23,7 @@ test('save persistence round-trip via storage adapter', () => {
   let save = loadSave(mem);
   assert.equal(save.unlockedLevel, 1);
   assert.equal(save.theme, 'earbud');
-  assert.equal(save.palette, 'classic');
+  assert.equal(save.palette, 'macaron');
 
   const l1 = generateLevel(1);
   const res = recordLevelClear(save, l1, { moves: 1, elapsedMs: 2200 }, mem);
@@ -133,9 +133,14 @@ test('theme & unlocked palette preferences persist, locked palettes rejected', (
   let save = loadSave(mem);
   save = updatePreferences(save, { theme: 'yarn', palette: 'gold' }, mem);
   assert.equal(save.theme, 'yarn');
-  assert.equal(save.palette, 'classic');
+  assert.equal(save.palette, 'macaron');
 
   const reloaded = loadSave(mem);
   assert.equal(reloaded.theme, 'yarn');
-  assert.equal(reloaded.palette, 'classic');
+  assert.equal(reloaded.palette, 'macaron');
+
+  // The original free palette remains selectable and persists across upgrades.
+  assert.deepEqual(getUnlockedPalettes(reloaded), ['macaron', 'classic']);
+  updatePreferences(reloaded, { palette: 'classic' }, mem);
+  assert.equal(loadSave(mem).palette, 'classic');
 });
