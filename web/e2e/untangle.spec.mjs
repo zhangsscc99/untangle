@@ -310,3 +310,42 @@ test('Timed Rush countdown enforcement triggers timeout fail overlay with score 
   expect(endState.failReason).toBe('timeout');
   expect(endState.timeRemainingSec).toBe(0);
 });
+
+test('Default Level 12 canvas shows five bright, low-saturation macaron hues', async ({ page }) => {
+  await page.goto(`${baseUrl}/?level=12`);
+  await expect(page.getByTestId('level-badge')).toHaveText('第 12 关');
+
+  // Read the rendered board including highlights, edges, pegs and shadows.
+  // Use absolute RGB chroma to exclude warm whites without biasing toward pastels.
+  const colors = await page.getByTestId('game-canvas').evaluate((canvas) => {
+    const { width, height } = canvas;
+    const { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
+    const hues = [345, 204, 161, 43, 260]; // strawberry, sky, mint, butter, lavender
+    const bins = hues.map(() => 0);
+    let chromatic = 0, pastel = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i], g = data[i + 1], b = data[i + 2];
+      const max = Math.max(r, g, b);
+      const chroma = max - Math.min(r, g, b);
+      if (chroma < 32) continue;
+      chromatic++;
+      const saturation = chroma / max, value = max / 255;
+      if (saturation > 0.50 || value < 0.78) continue;
+      pastel++;
+      const hue = 60 * (max === r ? (g - b) / chroma
+        : max === g ? (b - r) / chroma + 2 : (r - g) / chroma + 4);
+      for (let j = 0; j < hues.length; j++) {
+        const distance = Math.abs((hue - hues[j] + 540) % 360 - 180);
+        if (distance < 16) bins[j]++;
+      }
+    }
+    return {
+      coverage: chromatic / (width * height),
+      pastelShare: pastel / chromatic,
+      hueShares: bins.map((count) => count / chromatic),
+    };
+  });
+  expect(colors.coverage).toBeGreaterThan(0.09);
+  expect(colors.pastelShare).toBeGreaterThan(0.72);
+  for (const share of colors.hueShares) expect(share).toBeGreaterThan(0.06);
+});

@@ -58,7 +58,7 @@ export function createDefaultSave() {
       knotRecoveries: 0,
     },
     theme: 'earbud',
-    palette: 'classic',
+    palette: PALETTES[0].id,
     soundEnabled: true,
   };
 }

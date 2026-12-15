@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <meta name="theme-color" content="#F4EFE6" />
+  <meta name="theme-color" content="#FFF5EF" />
   <link rel="icon" href="data:," />
   <title>解线 Untangle — 立体编织解结与多模式挑战</title>
   <link rel="stylesheet" href="./styles.css" />
@@ -20,32 +20,77 @@
 
       <div class="top-actions">
         <button id="btn-theme" class="icon-chip" type="button" data-testid="btn-theme" title="切换耳机线/毛线">
-          <span id="theme-icon">🎧</span>
+          <span id="theme-icon">
+            <svg class="glyph headset" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3 14v-2a9 9 0 0 1 18 0v2"/><rect x="3" y="11" width="5" height="9" rx="2" fill="#BBDBF4"/><rect x="16" y="11" width="5" height="9" rx="2" fill="#BBDBF4"/>
+            </svg>
+            <svg class="glyph yarn" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="11" cy="11" r="8.5" fill="#FBCADB"/><path d="M3 9q9 0 13 9M3 13q6 0 9 6M5 5q10 1 14 10M10 6l4-3m0 5 4-3M11 19q9 5 11 0"/>
+            </svg>
+          </span>
           <span id="theme-label">耳机线</span>
         </button>
-        <button id="btn-palette" class="icon-btn" type="button" data-testid="btn-palette" title="外观配色" aria-label="外观配色">🎨</button>
-        <button id="btn-sound" class="icon-btn" type="button" data-testid="btn-sound" title="音效开关" aria-label="音效开关">🔊</button>
+        <button id="btn-palette" class="icon-btn" type="button" data-testid="btn-palette" title="外观配色" aria-label="外观配色">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#FFDEAC" d="M21.5 11a4 4 0 0 1-4 4H15q-2 0-1 2 2 5-3 4.5A9.5 9.5 0 1 1 21.5 11Z"/><g stroke="none"><circle cx="7" cy="12" r="1.7" fill="#EC849D"/><circle cx="10" cy="8" r="1.7" fill="#8975B6"/><circle cx="15.5" cy="8.5" r="1.7" fill="#49AC99"/></g>
+          </svg>
+        </button>
+        <button id="btn-sound" class="icon-btn" type="button" data-testid="btn-sound" title="音效开关" aria-label="音效开关">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="#CDC2EF" d="M3 9h4l6-5v16l-6-5H3Z"/><path class="sound-on" d="M16 9q3 3 0 6m3-9q5 6 0 12"/><path class="sound-off" d="m17 10 4 4m0-4-4 4"/>
+          </svg>
+        </button>
       </div>
     </header>
 
     <!-- Prominent Multi-Mode Switcher Ribbon -->
     <nav class="mode-ribbon" id="mode-ribbon" data-testid="mode-ribbon" aria-label="玩法模式">
-      <button type="button" class="mode-tab active" data-mode="classic" data-testid="mode-tab-classic">🪢 经典</button>
-      <button type="button" class="mode-tab" data-mode="par_challenge" data-testid="mode-tab-par_challenge">🎯 限步</button>
-      <button type="button" class="mode-tab" data-mode="time_rush" data-testid="mode-tab-time_rush">⏱️ 限时</button>
-      <button type="button" class="mode-tab" data-mode="boss" data-testid="mode-tab-boss">👑 Boss</button>
-      <button type="button" class="mode-tab" data-mode="zen" data-testid="mode-tab-zen">🌿 禅</button>
-      <button type="button" class="mode-tab" data-mode="daily" data-testid="mode-tab-daily">📅 每日</button>
+      <button type="button" class="mode-tab active" data-mode="classic" data-testid="mode-tab-classic">
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M3 20Q4 12 13 5C20 0 24 11 17 15L7 5C3 1 0 8 5 12L16 20Q21 23 21 17"/>
+        </svg> 经典
+      </button>
+      <button type="button" class="mode-tab" data-mode="par_challenge" data-testid="mode-tab-par_challenge">
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="11" cy="13" r="9"/><circle cx="11" cy="13" r="4.5"/><path d="M11 13 21 3m-3 0v3h3"/>
+        </svg> 限步
+      </button>
+      <button type="button" class="mode-tab" data-mode="time_rush" data-testid="mode-tab-time_rush">
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="14" r="8"/><path d="M10 2h4m-2 0v4m0 4v4l3 1m3-7 2-2"/>
+        </svg> 限时
+      </button>
+      <button type="button" class="mode-tab" data-mode="boss" data-testid="mode-tab-boss">
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="m3 6 5 5 4-8 4 8 5-5-2 11H5Zm3 14h12"/>
+        </svg> Boss
+      </button>
+      <button type="button" class="mode-tab" data-mode="zen" data-testid="mode-tab-zen">
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M6 18Q-1 7 20 3q1 21-14 15Zm-3 3L15 9"/>
+        </svg> 禅
+      </button>
+      <button type="button" class="mode-tab" data-mode="daily" data-testid="mode-tab-daily">
+        <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+          <rect x="3" y="5" width="18" height="16" rx="4"/><path d="M7 3v4m10-4v4M3 10h18m-12 5 2 2 4-4"/>
+        </svg> 每日
+      </button>
     </nav>
 
     <!-- Live Status Ribbon -->
     <section class="status-bar">
       <div class="stat-group">
         <div class="stat-pill stat-crossings" id="stat-crossings-pill">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M2 6c10 0 10 12 20 12M2 18q4 0 7-3m6-6q3-3 7-3"/>
+          </svg>
           <span class="stat-label">交叉</span>
           <strong id="crossing-count" class="stat-value" data-testid="crossing-count">2</strong>
         </div>
         <div class="stat-pill" id="stat-moves-pill">
+          <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="5" cy="16" r="3"/><path d="M8 16h8a4 4 0 0 0 0-8H5m3 3L5 8l3-3"/>
+          </svg>
           <span id="moves-label" class="stat-label">步数</span>
           <strong id="moves-count" class="stat-value" data-testid="moves-count">0</strong>
         </div>
@@ -170,19 +215,27 @@
     <!-- Bottom Action Bar -->
     <footer class="bottom-bar">
       <button id="btn-restart" class="action-btn" type="button" data-testid="btn-restart">
-        <span class="action-icon">↺</span>
+        <svg class="glyph action-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 10a8.5 8.5 0 1 1 1 7M4 4v6h6"/>
+        </svg>
         <span class="action-label">重开</span>
       </button>
       <button id="btn-hint" class="action-btn" type="button" data-testid="btn-hint">
-        <span class="action-icon">💡</span>
+        <svg class="glyph action-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#FFFCDE" d="M9 17q0-2-2-4a7 7 0 1 1 10 0q-2 2-2 4Z"/><path d="M10 21h4m-2-4v-5m-2-2 2 2 2-2"/>
+        </svg>
         <span class="action-label" id="hint-btn-label" data-testid="hint-btn-label">提示</span>
       </button>
       <button id="btn-achievements" class="action-btn" type="button" data-testid="btn-achievements">
-        <span class="action-icon">🏆</span>
+        <svg class="glyph action-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M16 5h5q0 8-6 8M8 5H3q0 8 6 8m3 2v5m-4 1h8"/><path fill="#FFF1D2" d="M7 3h10v6a5 6 0 0 1-10 0Z"/>
+        </svg>
         <span class="action-label" id="ach-btn-label">徽章 0/10</span>
       </button>
       <button id="btn-next-quick" class="action-btn action-next" type="button" data-testid="btn-next-quick">
-        <span class="action-icon">→</span>
+        <svg class="glyph action-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 12h15m-6-6 6 6-6 6"/>
+        </svg>
         <span class="action-label" id="next-btn-label">下一关</span>
       </button>
     </footer>

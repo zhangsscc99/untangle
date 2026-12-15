@@ -130,6 +130,26 @@ export const THEMES = {
 
 export const PALETTES = [
   {
+    id: 'macaron',
+    name: '奶霜马卡龙',
+    unlockStars: 0,
+    boardBgEarbud: '#FFF9F1',
+    boardBgYarn: '#FFF5E9',
+    boardBorder: '#EFDECF',
+    dotColor: 'rgba(163, 121, 93, 0.14)',
+    isDark: false,
+    colors: [
+      '#F39DB3', // 草莓粉
+      '#8DC9F0', // 天蓝
+      '#83D6BC', // 薄荷绿
+      '#F5D37F', // 奶油黄
+      '#BDA7EA', // 薰衣草紫
+      '#F6B186', // 蜜桃橙
+      '#AACE86', // 开心果绿
+      '#E99CDC', // 覆盆莓紫
+    ],
+  },
+  {
     id: 'classic',
     name: '经典原色',
     unlockStars: 0,
