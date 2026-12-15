@@ -1,0 +1,14 @@
+{
+  "name": "untangle-web",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "解线 Untangle — 纯静态 H5 耳机线/毛线解谜小游戏",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "test:e2e": "playwright test --config=playwright.config.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2"
+  }
+}

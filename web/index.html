@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#F4EFE6" />
+  <link rel="icon" href="data:," />
+  <title>解线 Untangle — 耳机线与毛线解谜</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell" data-state="playing">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <button id="btn-levels" class="level-pill" type="button" data-testid="btn-levels" aria-label="选择关卡">
+        <span id="level-badge" class="level-badge" data-testid="level-badge">第 1 关</span>
+        <span id="level-name" class="level-name">第一缕线</span>
+        <span class="pill-caret">▾</span>
+      </button>
+
+      <div class="top-actions">
+        <button id="btn-theme" class="icon-chip" type="button" data-testid="btn-theme" title="切换耳机线/毛线">
+          <span id="theme-icon">🎧</span>
+          <span id="theme-label">耳机线</span>
+        </button>
+        <button id="btn-palette" class="icon-btn" type="button" data-testid="btn-palette" title="外观配色" aria-label="外观配色">🎨</button>
+        <button id="btn-sound" class="icon-btn" type="button" data-testid="btn-sound" title="音效开关" aria-label="音效开关">🔊</button>
+      </div>
+    </header>
+
+    <!-- Live Status Ribbon -->
+    <section class="status-bar">
+      <div class="stat-group">
+        <div class="stat-pill stat-crossings" id="stat-crossings-pill">
+          <span class="stat-label">交叉</span>
+          <strong id="crossing-count" class="stat-value" data-testid="crossing-count">2</strong>
+        </div>
+        <div class="stat-pill" id="stat-moves-pill">
+          <span id="moves-label" class="stat-label">步数</span>
+          <strong id="moves-count" class="stat-value" data-testid="moves-count">0</strong>
+        </div>
+        <div class="stat-pill stat-streak hidden" id="streak-pill" data-testid="streak-pill">
+          <span>🔥</span>
+          <strong id="streak-count">0</strong>
+        </div>
+      </div>
+
+      <div id="near-win-banner" class="near-win-banner hidden" data-testid="near-win-banner" aria-live="polite"></div>
+    </section>
+
+    <!-- Coach-mark tip (Tutorial & First-Mechanic intro only) -->
+    <div id="mechanic-tip" class="mechanic-tip hidden" data-testid="mechanic-tip">
+      <span id="mechanic-tip-tag" class="tip-tag">教学</span>
+      <span id="mechanic-tip-text" class="tip-text">按住彩色绳身向箭头方向拖动，交叉归零即可过关！</span>
+    </div>
+
+    <!-- Main Tactile Board -->
+    <main class="board-stage">
+      <div id="board-frame" class="board-frame">
+        <canvas id="game-canvas" data-testid="game-canvas"></canvas>
+
+        <!-- In-board transient toast (e.g. blocked locked rope / mid-grip reminder) -->
+        <div id="board-toast" class="board-toast hidden" aria-live="polite"></div>
+
+        <!-- Victory Overlay Card -->
+        <div id="win-overlay" class="overlay-backdrop hidden" data-testid="win-overlay" role="dialog" aria-modal="true">
+          <div class="result-card win-card">
+            <div class="result-eyebrow" id="win-eyebrow">完美解开</div>
+            <h2 class="result-title" id="win-title">过关成功！</h2>
+            <div class="stars-row" id="win-stars" data-testid="win-stars">
+              <span class="star">★</span>
+              <span class="star">★</span>
+              <span class="star">★</span>
+            </div>
+            <div class="result-metrics">
+              <div class="metric-item">
+                <span class="metric-label">步数</span>
+                <strong id="win-moves">1</strong>
+              </div>
+              <div class="metric-item">
+                <span class="metric-label">用时</span>
+                <strong id="win-time">2.4s</strong>
+              </div>
+              <div class="metric-item">
+                <span class="metric-label">连胜</span>
+                <strong id="win-streak">1</strong>
+              </div>
+            </div>
+            <div id="win-unlock-banner" class="unlock-banner hidden"></div>
+            <div class="result-actions">
+              <button id="btn-win-retry" class="btn btn-secondary" type="button" data-testid="btn-win-retry">重玩</button>
+              <button id="btn-win-next" class="btn btn-primary" type="button" data-testid="btn-win-next">下一关 →</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Out-of-Moves Overlay Card (Levels 14+) -->
+        <div id="fail-overlay" class="overlay-backdrop hidden" data-testid="fail-overlay" role="dialog" aria-modal="true">
+          <div class="result-card fail-card">
+            <div class="result-eyebrow">步数耗尽</div>
+            <h2 class="result-title">差一点就解开了！</h2>
+            <p class="result-sub" id="fail-desc">还剩 2 处交叉，再试一次马上过关。</p>
+            <div class="result-actions">
+              <button id="btn-fail-retry" class="btn btn-primary" type="button" data-testid="btn-fail-retry">立刻重开</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Bottom Action Bar -->
+    <footer class="bottom-bar">
+      <button id="btn-restart" class="action-btn" type="button" data-testid="btn-restart">
+        <span class="action-icon">↺</span>
+        <span class="action-label">重开</span>
+      </button>
+      <button id="btn-hint" class="action-btn" type="button" data-testid="btn-hint">
+        <span class="action-icon">💡</span>
+        <span class="action-label">提示</span>
+      </button>
+      <button id="btn-daily" class="action-btn" type="button" data-testid="btn-daily">
+        <span class="action-icon">📅</span>
+        <span class="action-label" id="daily-btn-label">每日一关</span>
+      </button>
+      <button id="btn-next-quick" class="action-btn action-next" type="button" data-testid="btn-next-quick">
+        <span class="action-icon">→</span>
+        <span class="action-label">下一关</span>
+      </button>
+    </footer>
+
+    <!-- Level Select & Progress Sheet -->
+    <div id="levels-modal" class="sheet-backdrop hidden" data-testid="levels-modal" role="dialog" aria-modal="true">
+      <div class="sheet-panel">
+        <div class="sheet-header">
+          <div>
+            <h3 class="sheet-title">关卡与进度</h3>
+            <p class="sheet-subtitle" id="progress-summary">已通关 0/32 · 总星数 ★ 0/96</p>
+          </div>
+          <button id="btn-close-levels" class="close-btn" type="button" aria-label="关闭">✕</button>
+        </div>
+
+        <div class="daily-feature-card" id="daily-feature-card" data-testid="daily-feature-card">
+          <div class="daily-feature-left">
+            <span class="daily-chip">每日一关 · 离线同步</span>
+            <strong id="daily-card-title">今日解线挑战</strong>
+            <span id="daily-card-meta" class="daily-meta">每日唯一种子 · 连续打卡 0 天</span>
+          </div>
+          <button id="btn-play-daily" class="btn btn-primary btn-sm" type="button">开玩</button>
+        </div>
+
+        <div id="chapters-list" class="chapters-list" data-testid="chapters-list"></div>
+      </div>
+    </div>
+
+    <!-- Appearance & Palette Sheet -->
+    <div id="palette-modal" class="sheet-backdrop hidden" data-testid="palette-modal" role="dialog" aria-modal="true">
+      <div class="sheet-panel sheet-panel-sm">
+        <div class="sheet-header">
+          <div>
+            <h3 class="sheet-title">材质与配色</h3>
+            <p class="sheet-subtitle" id="palette-stars-info">收集星星解锁更多主题配色</p>
+          </div>
+          <button id="btn-close-palette" class="close-btn" type="button" aria-label="关闭">✕</button>
+        </div>
+
+        <div class="theme-switcher">
+          <button id="pick-earbud" class="theme-card active" type="button" data-theme="earbud">
+            <span class="theme-card-icon">🎧</span>
+            <strong>耳机线</strong>
+            <small>顺滑硅胶与金属插孔</small>
+          </button>
+          <button id="pick-yarn" class="theme-card" type="button" data-theme="yarn">
+            <span class="theme-card-icon">🧶</span>
+            <strong>毛线</strong>
+            <small>温润捻纺与原木手钉</small>
+          </button>
+        </div>
+
+        <div id="palette-grid" class="palette-grid" data-testid="palette-grid"></div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
