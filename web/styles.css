@@ -172,6 +172,8 @@ button {
 
 .icon-chip {
   padding: 0 11px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .icon-btn {

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { REVIVE_CONFIG, REWARD_GATE_MODES } from '../src/constants.js';
 import { generateLevel } from '../src/levels.js';
-import { createModeSession, applyMoveResult, tickModeTimer } from '../src/modes.js';
+import { createModeSession, applyPullResult, tickModeTimer } from '../src/modes.js';
 import { createMemoryStorage, loadSave } from '../src/storage.js';
 import {
   getDailyReviveStatus,
@@ -16,10 +16,11 @@ function makeFailedStepSession(levelId = 4) {
   const lv = generateLevel(levelId);
   const sess = createModeSession('classic', lv);
   sess.moves = sess.moveLimit - 1;
-  applyMoveResult(sess, {
-    crossingsBefore: 6,
-    crossingsAfter: 4,
-    tightening: { tightened: false, deadKnot: false, penaltyMoves: 0, timePenaltySec: 0, tension: 0.3, knotState: 'loose' },
+  applyPullResult(sess, {
+    layersBefore: 6,
+    layersAfter: 5,
+    unwound: true,
+    isCleared: false,
   });
   assert.equal(sess.status, 'failed');
   assert.equal(sess.failReason, 'out_of_moves');

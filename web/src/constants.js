@@ -1,102 +1,80 @@
+// Core configuration, unwind physics constants, palettes, themes, modes & chapters (zero deps)
+
 export const BOARD_W = 360;
 export const BOARD_H = 480;
 export const BOARD_PAD = 18;
 
-export const ROPE_SEGMENTS = 20;
-export const ROPE_NODES = ROPE_SEGMENTS + 1;
+export const TANGLE_CENTER = { x: 180, y: 204 };
+export const TWIN_CORE_CENTERS = [
+  { x: 138, y: 204 },
+  { x: 222, y: 204 },
+];
 
-// Hit radius = 7.5% of board width (>= 5% viewport width requirement)
-export const HIT_RADIUS_RATIO = 0.075;
-export const HIT_RADIUS = BOARD_W * HIT_RADIUS_RATIO; // 27 logical px
+// Touch hit radius for grabbing visible free ends (>= 5% viewport width hard requirement)
+export const HIT_RADIUS_RATIO = 0.08;
+export const HIT_RADIUS = BOARD_W * HIT_RADIUS_RATIO; // 28.8 logical px
 
 export const ROPE_VISUAL_RADIUS = 6.2;
-export const PEG_DEFAULT_RADIUS = 13;
-export const PEG_CLEARANCE = 5.5;
 
-export const PHYSICS = {
-  dragIterations: 14,
-  settleIterations: 6,
-  settleFrames: 8,
-  maxSubstepDist: 5,
-  pegSubstepDist: 3.2,
-  smoothingFactor: 0.05,
-  maxStretchRatio: 0.985,
-  midGripMinRatio: 0.30,
-  midGripMaxRatio: 0.70,
-  pinResistancePerLayer: 0.14,
-  minPinMobility: 0.45,
-  ropeBarrierClearance: 6.5,
-  underPinWindowSegs: 2,
-  flipSlackMin: 6,
-  tautThreshold: 0.94,
-  cinchLockThreshold: 0.72,
-  pegCapHitRadius: 22,
-};
-
-export const KNOT_TYPES = {
-  simple_over: {
-    id: 'simple_over',
-    name: '单压结',
-    badge: '单压结',
-    desc: '双线简单压叠，移开上层线即可解开',
-  },
-  alternating_braid: {
-    id: 'alternating_braid',
-    name: '上下交替辫',
-    badge: '交替辫',
-    desc: '多绳一上一下交替编织，需按后进先出顺序逐层松解',
-  },
-  layered_stack: {
-    id: 'layered_stack',
-    name: '多层压叠结',
-    badge: '压叠结',
-    desc: '多层绳索依次压扣，下层被上层压住不能硬穿',
-  },
-  peg_wrap: {
-    id: 'peg_wrap',
-    name: '绕钉圈',
-    badge: '绕钉圈',
-    desc: '绳环套在实心障碍钉上，需保留松量并翻越钉顶脱环',
-  },
-  double_hitch: {
-    id: 'double_hitch',
-    name: '双套结',
-    badge: '双套结',
-    desc: '绕钉圈又被上层绳压锁，须先移开上层再翻钉脱环',
-  },
-  slip_knot: {
-    id: 'slip_knot',
-    name: '单结 / 活结',
-    badge: '单结',
-    desc: '绳身自缠成活结套环，需先腾出松量再退环解扣',
-  },
-  interlock_loop: {
-    id: 'interlock_loop',
-    name: '绳间互套',
-    badge: '绳间互套',
-    desc: '多绳弯环彼此穿扣，叠加中段牵引约束',
-  },
-  anchor_braid: {
-    id: 'anchor_braid',
-    name: '铁索多股辫',
-    badge: '多股辫',
-    desc: '多股绳围绕锚定铁索编织缠绕',
-  },
-  grand_tangle: {
-    id: 'grand_tangle',
-    name: '复合死结',
-    badge: '复合死结',
-    desc: '嵌套弦阵+绕钉+自结+多股辫的终极拓扑结',
-  },
-};
-
-export const KNOT_CONFIG = {
-  clusterRadius: 46,
-  cinchPullStrength: 5.2,
-  cinchAffectRadius: 72,
-  severeDeltaThreshold: 2,
+export const UNWIND_CONFIG = {
+  tailInitialLength: 36,
+  minPullRatioToComplete: 0.92,
+  releaseCompleteRatio: 0.72,
+  blockedMaxSlack: 13,
+  snagCinchPullDist: 34,
+  cinchStepIncrement: 0.34,
+  directionalMaxCos: Math.cos((80 * Math.PI) / 180), // ~80 deg cone
+  slipAnimDurationMs: 420,
+  snagShakeMs: 220,
   timeRushPenaltySec: 3,
-  deadKnotClusterCount: 3,
+  retractSpeed: 0.16,
+  curveSamples: 26,
+  tailNodesCount: 9,
+};
+
+export const WRAP_KINDS = {
+  coil: {
+    id: 'coil',
+    name: '绕圈缠团',
+    badge: '绕圈',
+    desc: '毛线一圈压一圈缠绕，捏住最外层线头往外抽即可逐层退绕',
+  },
+  cross_strap: {
+    id: 'cross_strap',
+    name: '跨压互缠',
+    badge: '跨压',
+    desc: '外层毛线横跨压住内层线圈，须先抽开压在最上面的跨线',
+  },
+  slip_loop: {
+    id: 'slip_loop',
+    name: '套环活结',
+    badge: '套环',
+    desc: '环套扣住内层线身，被压住时硬拉会在卡点勒紧',
+  },
+  interweave: {
+    id: 'interweave',
+    name: '多股回绕',
+    badge: '回绕',
+    desc: '同一股毛线多次绕入缠团，抽掉外层后内层可能仍被他股压住',
+  },
+  directional_pull: {
+    id: 'directional_pull',
+    name: '顺向退绕',
+    badge: '顺向',
+    desc: '环口带方向约束，须顺着线头自然出线方向往外抽',
+  },
+  double_turn: {
+    id: 'double_turn',
+    name: '双匝厚圈',
+    badge: '双匝',
+    desc: '双匝加厚缠圈，需要更长距离一气拉出完成退绕',
+  },
+  multi_core: {
+    id: 'multi_core',
+    name: '双核八字缠',
+    badge: '双核',
+    desc: '双毛线团 8 字跨接互缠，先抽跨团外桥再逐核解散',
+  },
 };
 
 export const HINT_CONFIG = {
@@ -128,20 +106,20 @@ export const REVIVE_CONFIG = {
 export const GAME_MODES = {
   classic: {
     id: 'classic',
-    name: '经典解结',
+    name: '经典抽线',
     shortName: '经典',
-    icon: '🪢',
-    desc: '36 关递进缠结主线，上下穿插与收紧物理',
+    icon: '🧶',
+    desc: '36 关递进缠层主线，捏线头逐层退绕解开毛线团',
     hasPenalty: true,
     hasTimer: false,
     freeHints: false,
   },
   par_challenge: {
     id: 'par_challenge',
-    name: '限步精算',
+    name: '限步精抽',
     shortName: '限步',
     icon: '🎯',
-    desc: '在严格 Par 步数内解开死结，赢取金银铜勋章',
+    desc: '严格步数内逐层抽清缠团，杜绝卡点硬拉赢取勋章',
     hasPenalty: true,
     hasTimer: false,
     freeHints: false,
@@ -151,7 +129,7 @@ export const GAME_MODES = {
     name: '限时冲刺',
     shortName: '限时',
     icon: '⏱️',
-    desc: '90 秒连续解线冲刺，过关加时，拉紧扣秒',
+    desc: '90 秒连续抽线冲刺，清团加时，硬拉卡点扣秒',
     hasPenalty: true,
     hasTimer: true,
     defaultTimeSec: 90,
@@ -163,27 +141,27 @@ export const GAME_MODES = {
     name: 'Boss 缠团',
     shortName: 'Boss',
     icon: '👑',
-    desc: '6 大多绳多钉终极线团，击破缠绕度赢取奖杯',
+    desc: '6 大高密度多层 Boss 线团，逐层剥离赢取奖杯',
     hasPenalty: true,
     hasTimer: false,
     freeHints: false,
   },
   zen: {
     id: 'zen',
-    name: '禅意慢解',
+    name: '禅意慢抽',
     shortName: '禅',
     icon: '🌿',
-    desc: '无限步数、无计时、无惩罚，放松体验编织手感',
+    desc: '无限步数、无计时、无收紧惩罚，放松享受抽线退绕手感',
     hasPenalty: false,
     hasTimer: false,
     freeHints: true,
   },
   daily: {
     id: 'daily',
-    name: '每日挑战',
+    name: '每日一团',
     shortName: '每日',
     icon: '📅',
-    desc: '每日离线确定性唯一种子，记录连续打卡连胜',
+    desc: '每日离线确定性唯一种子线团，记录连续打卡连胜',
     hasPenalty: true,
     hasTimer: false,
     freeHints: false,
@@ -193,17 +171,17 @@ export const GAME_MODES = {
 export const MODE_ORDER = ['classic', 'par_challenge', 'time_rush', 'boss', 'zen', 'daily'];
 
 export const THEMES = {
-  earbud: {
-    id: 'earbud',
-    name: '耳机线',
-    icon: '🎧',
-    desc: '顺滑硅胶耳机线与金属插孔',
-  },
   yarn: {
     id: 'yarn',
     name: '毛线',
     icon: '🧶',
-    desc: '温润捻纺毛线与原木手工钉',
+    desc: '温润捻纺毛线团与绒球线头',
+  },
+  earbud: {
+    id: 'earbud',
+    name: '耳机线',
+    icon: '🎧',
+    desc: '顺滑硅胶耳机线与金属插头',
   },
 };
 
@@ -238,14 +216,14 @@ export const PALETTES = [
     dotColor: 'rgba(120, 108, 92, 0.16)',
     isDark: false,
     colors: [
-      '#E85D5A', // Coral Red
-      '#3A86D4', // Studio Blue
-      '#2CA58D', // Jade Mint
-      '#E89B2D', // Warm Amber
-      '#8B5CF6', // Soft Plum
-      '#E0569C', // Berry Rose
-      '#2B9EB3', // Ocean Teal
-      '#7B9E3B', // Olive Moss
+      '#E85D5A',
+      '#3A86D4',
+      '#2CA58D',
+      '#E89B2D',
+      '#8B5CF6',
+      '#E0569C',
+      '#2B9EB3',
+      '#7B9E3B',
     ],
   },
   {
@@ -351,62 +329,62 @@ export const PALETTES = [
 ];
 
 export const CHAPTERS = [
-  { id: 1, name: '初遇绕线', subtitle: '立体编织与步数上限初试', color: '#E85D5A', start: 1, end: 6 },
-  { id: 2, name: '钉阵计时', subtitle: '固定障碍钉与限时倒计时', color: '#E89B2D', start: 7, end: 12 },
-  { id: 3, name: '步步精打', subtitle: '五线深结与严控步数', color: '#2CA58D', start: 13, end: 18 },
-  { id: 4, name: '中段牵引', subtitle: '仅可握持中段套筒', color: '#3A86D4', start: 19, end: 24 },
-  { id: 5, name: '铁索锚定', subtitle: '锚定铁索与多层压线', color: '#8B5CF6', start: 25, end: 30 },
-  { id: 6, name: '宗师死结', subtitle: '嵌套弦阵与八线大结', color: '#E0569C', start: 31, end: 36 },
+  { id: 1, name: '初抽线头', subtitle: '捏住线头逐层退绕与跨压互缠', color: '#E85D5A', start: 1, end: 6 },
+  { id: 2, name: '套环限时', subtitle: '套环活结与限时抽线节奏', color: '#E89B2D', start: 7, end: 12 },
+  { id: 3, name: '多股回绕', subtitle: '同股多次绕入与步步精抽', color: '#2CA58D', start: 13, end: 18 },
+  { id: 4, name: '顺向退绕', subtitle: '顺着环口切线拉出不卡口', color: '#3A86D4', start: 19, end: 24 },
+  { id: 5, name: '双匝厚圈', subtitle: '双匝加厚缠圈与高密压叠', color: '#8B5CF6', start: 25, end: 30 },
+  { id: 6, name: '双核宗师', subtitle: '双核八字互缠与终极毛线团', color: '#E0569C', start: 31, end: 36 },
 ];
 
 export const MECHANIC_INFO = {
-  tutorial_drag: {
-    label: '拖动解线',
-    tip: '按住绳身拖动，解开所有交叉。',
+  pull_end: {
+    label: '抽线头',
+    tip: '捏住外层发光线头往外抽，一层层解开毛线团。',
   },
-  multi_rope: {
-    label: '三线打结',
-    tip: '观察上下阴影，先松开压在上层的线。',
+  cross_strap: {
+    label: '跨压互缠',
+    tip: '观察压叠阴影，先抽压在最上面的跨线。',
   },
   move_limit: {
     label: '步数上限',
-    tip: '步数用完将判失败，拉紧死结还会额外罚步。',
+    tip: '步数用完将判失败，硬拉被压住的线还会卡点收紧罚步！',
   },
-  peg: {
-    label: '绕钉与翻顶',
-    tip: '实心钉不可穿透！先移开上层压线，再点发光钉顶将松环翻出。',
+  slip_loop: {
+    label: '套环活结',
+    tip: '套环扣住了内层毛线，先抽开外层套环再解里面。',
   },
   time_limit: {
     label: '限时倒计时',
-    tip: '时间归零将判失败，抓紧节奏理清线团。',
+    tip: '时间归零将判失败，看清最外层压叠快速抽解。',
   },
-  self_knot: {
-    label: '单结自环',
-    tip: '绳身自绕成环也算未解开！先解上层压线再抽散自环。',
+  interweave: {
+    label: '多股回绕',
+    tip: '同一股线会多次绕入缠团，抽完外层后别忘了先解压住它的线。',
   },
-  mid_grip: {
-    label: '中段牵引',
-    tip: '发光套筒绳仅可拖动中段区域。',
+  directional_pull: {
+    label: '顺向退绕',
+    tip: '带方向环口须顺着出线方向往外拉，逆向硬扯会卡口受阻。',
   },
-  locked_rope: {
-    label: '固定锚定线',
-    tip: '铆钉锚定线不可拖动，请移动其他绳绕开。',
+  double_turn: {
+    label: '双匝厚圈',
+    tip: '双匝厚圈缠绕更长，需要一气拉足距离才能完全退绕。',
   },
-  nested_weave: {
-    label: '嵌套弦阵',
-    tip: '端点内外套叠，由外向内层层理清。',
+  multi_core: {
+    label: '双核八字缠',
+    tip: '双团 8 字互缠，先抽开跨接两团的外层桥线再逐个解散。',
   },
 };
 
 export const ACHIEVEMENTS = [
-  { id: 'first_clear', name: '初解一结', icon: '🪢', desc: '通过第 1 关教学关卡' },
-  { id: 'no_hint_master', name: '慧眼识结', icon: '👁️', desc: '不使用提示获得正式关 3★ 评价' },
-  { id: 'combo_4', name: '丝滑连解', icon: '⚡', desc: '单局达成 4 连击解交叉' },
+  { id: 'first_clear', name: '初抽一缕', icon: '🧶', desc: '通过第 1 关教学关卡' },
+  { id: 'no_hint_master', name: '慧眼寻头', icon: '👁️', desc: '不使用提示获得正式关 3★ 评价' },
+  { id: 'combo_4', name: '丝滑连抽', icon: '⚡', desc: '单局连续 4 次无卡点顺畅退绕' },
   { id: 'streak_5', name: '五连不败', icon: '🔥', desc: '达成 5 关连胜纪录' },
-  { id: 'par_gold', name: '精算金勋', icon: '🎯', desc: '在限步精算模式拿到 S 级金勋章' },
-  { id: 'rush_500', name: '疾风解手', icon: '⏱️', desc: '限时冲刺单局得分达到 500 分' },
+  { id: 'par_gold', name: '精抽金勋', icon: '🎯', desc: '在限步精抽模式拿到 S 级金勋章' },
+  { id: 'rush_500', name: '疾风抽手', icon: '⏱️', desc: '限时冲刺单局得分达到 500 分' },
   { id: 'boss_first', name: '初破缠团', icon: '👑', desc: '击败任意 1 个 Boss 缠团' },
   { id: 'boss_all', name: '缠团终结者', icon: '🏆', desc: '击败全部 6 个 Boss 缠团' },
-  { id: 'zen_3', name: '心如止水', icon: '🌿', desc: '在禅意慢解模式完成 3 局' },
-  { id: 'knot_survivor', name: '化险为夷', icon: '🛡️', desc: '触发死结收紧后仍成功通关' },
+  { id: 'zen_3', name: '心如止水', icon: '🌿', desc: '在禅意慢抽模式完成 3 局' },
+  { id: 'knot_survivor', name: '化险为夷', icon: '🛡️', desc: '触发卡点收紧后仍成功通关' },
 ];

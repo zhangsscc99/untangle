@@ -22,11 +22,11 @@ test('save persistence round-trip via storage adapter', () => {
   const mem = createMemoryStorage();
   let save = loadSave(mem);
   assert.equal(save.unlockedLevel, 1);
-  assert.equal(save.theme, 'earbud');
+  assert.equal(save.theme, 'yarn');
   assert.equal(save.palette, 'macaron');
 
   const l1 = generateLevel(1);
-  const res = recordLevelClear(save, l1, { moves: 1, elapsedMs: 2200 }, mem);
+  const res = recordLevelClear(save, l1, { moves: 2, elapsedMs: 2200 }, mem);
   assert.equal(res.earnedStars, 3);
   assert.equal(res.save.unlockedLevel, 2);
   assert.equal(res.save.currentStreak, 1);
@@ -37,17 +37,17 @@ test('save persistence round-trip via storage adapter', () => {
   const reloaded = loadSave(mem);
   assert.equal(reloaded.unlockedLevel, 2);
   assert.equal(reloaded.stars['1'], 3);
-  assert.equal(reloaded.bestMoves['1'], 1);
+  assert.equal(reloaded.bestMoves['1'], 2);
   assert.equal(getTotalStars(reloaded), 3);
   assert.ok(getUnlockedPalettes(reloaded).includes('pastel'));
 });
 
 test('3-star rating scales with moves, time, and hint penalty cap', () => {
   const l5 = generateLevel(5);
-  const baseMin = l5.solutionMoves.length;
+  const baseMin = l5.layerCount;
   assert.equal(calculateStars(l5, baseMin, 5000, 0, 3), 3);
   assert.equal(calculateStars(l5, baseMin, 5000, 1, 2), 2, 'using hint caps stars at 2');
-  assert.equal(calculateStars(l5, baseMin + 3, 5000, 0, 3), 2);
+  assert.equal(calculateStars(l5, baseMin + 2, 5000, 0, 3), 2);
   assert.equal(calculateStars(l5, baseMin + 15, 5000, 0, 3), 1);
 });
 

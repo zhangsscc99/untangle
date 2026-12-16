@@ -1,6 +1,6 @@
-// Multi-mode rules engine, scoring, hint economy, Boss phases & Timed Rush timer (zero DOM deps)
+// Multi-mode rules engine for Pull-to-Unwind (classic, par, rush, boss, zen, daily; zero DOM deps)
 
-import { GAME_MODES, HINT_CONFIG, REVIVE_CONFIG } from './constants.js';
+import { GAME_MODES, HINT_CONFIG, REVIVE_CONFIG, UNWIND_CONFIG } from './constants.js';
 import {
   generateLevel,
   generateDailyLevel,
@@ -13,11 +13,11 @@ import {
 export function computeStarRating(level, moves, elapsedMs, hintsUsed = 0, starCap = 3) {
   const safeMoves = Math.max(1, moves);
   const elapsedSec = Math.max(0, elapsedMs / 1000);
-  const baseMin = Math.max(1, level.solutionMoves ? level.solutionMoves.length : (level.minMoves || 1));
+  const baseMin = Math.max(1, level.layerCount || level.minMoves || 1);
 
-  const par3Moves = level.id === 1 ? 2 : baseMin + 1;
-  const par3Sec = Math.max(25, baseMin * 10 + 14);
-  const par2Moves = Math.ceil(baseMin * 1.55) + 2;
+  const par3Moves = level.id === 1 ? baseMin + 1 : baseMin;
+  const par3Sec = Math.max(28, baseMin * 6.5 + 16);
+  const par2Moves = Math.ceil(baseMin * 1.35) + 1;
 
   let stars = 1;
   if (safeMoves <= par3Moves && elapsedSec <= par3Sec && hintsUsed === 0) {
@@ -76,6 +76,8 @@ export function createModeSession(modeId, level, options = {}) {
       : Number(level.timeLimitSec);
   }
 
+  const totalLayers = level ? Math.max(1, level.layerCount || level.initialLayers || 1) : 1;
+
   return {
     modeId,
     level,
@@ -86,6 +88,7 @@ export function createModeSession(modeId, level, options = {}) {
     totalMovesSpent: 0,
     revivesUsed: 0,
     penaltyMovesTotal: 0,
+    snagCount: 0,
     combo: 0,
     maxCombo: 0,
     score: options.carryScore || 0,
@@ -97,11 +100,10 @@ export function createModeSession(modeId, level, options = {}) {
     hintsUsed: 0,
     hintCooldownUntilMs: 0,
     starCap: 3,
-    wasDeadKnot: false,
-    hadDeadKnot: false,
-    knotState: 'loose',
-    tension: level && level.knotSummary ? level.knotSummary.tension : 0,
-    bossMaxHp: level ? Math.max(1, level.initialLocks || level.initialCrossings || 1) : 1,
+    wasSnagCinched: false,
+    hadSnagCinch: false,
+    knotState: 'ready', // 'ready' | 'snagged' | 'cinched'
+    bossMaxHp: totalLayers,
     bossPhase: 1,
     status: 'playing', // 'playing' | 'won' | 'failed'
     failReason: null, // 'out_of_moves' | 'timeout'
@@ -157,10 +159,7 @@ export function tickModeTimer(session, dtSec) {
 }
 
 /**
- * Revive a failed session in-place while preserving the exact board state:
- * - Move-limited levels: refills moves to full moveLimit (session.moves = 0).
- * - Timed levels: adds revive time bonus (and ensures minimum breathing room on move-fail).
- * - Resets dead-knot lock & restores status to 'playing'.
+ * Revive a failed session in-place while preserving exact remaining tangle layers & unwound progress!
  */
 export function reviveSession(session) {
   if (!session || session.status !== 'failed') {
@@ -191,8 +190,8 @@ export function reviveSession(session) {
   }
 
   session.revivesUsed = (session.revivesUsed || 0) + 1;
-  session.wasDeadKnot = false;
-  session.knotState = 'loose';
+  session.wasSnagCinched = false;
+  session.knotState = 'ready';
   session.status = 'playing';
   session.failReason = null;
 
@@ -206,57 +205,68 @@ export function reviveSession(session) {
   };
 }
 
-export function applyMoveResult(session, {
-  crossingsBefore,
-  crossingsAfter,
-  tightening,
-  isUntangled,
-  locksBefore,
-  locksAfter,
+/**
+ * Apply the outcome of a pull interaction (layer unwound OR blocked snag/cinch).
+ * Win is ONLY granted when `isCleared === true && layersAfter === 0`.
+ */
+export function applyPullResult(session, {
+  layersBefore,
+  layersAfter,
+  unwound = false,
+  snagged = false,
+  cinched = false,
+  isCleared = false,
 }) {
-  const effectiveBefore = locksBefore !== undefined ? locksBefore : crossingsBefore;
-  const effectiveAfter = locksAfter !== undefined ? locksAfter : crossingsAfter;
-  const uncrossed = Math.max(0, effectiveBefore - effectiveAfter);
-  const penaltyMoves = session.penaltyEnabled ? (tightening.penaltyMoves || 0) : 0;
-  const moveCost = 1 + penaltyMoves;
-
-  session.moves += moveCost;
-  session.totalMovesSpent = (session.totalMovesSpent || 0) + moveCost;
-  session.penaltyMovesTotal += penaltyMoves;
-  session.tension = tightening.tension;
-  session.knotState = tightening.knotState;
-  session.wasDeadKnot = Boolean(tightening.deadKnot);
-  if (tightening.deadKnot) {
-    session.hadDeadKnot = true;
-  }
-
+  const unwoundDelta = Math.max(0, layersBefore - layersAfter);
+  let moveCost = 0;
+  let penaltyMoves = 0;
+  let timePenaltySec = 0;
+  let pointsGained = 0;
   let comboChanged = 0;
-  if (uncrossed > 0 && !tightening.tightened) {
+
+  if (unwound && unwoundDelta > 0) {
+    moveCost = 1;
+    session.moves += 1;
+    session.totalMovesSpent = (session.totalMovesSpent || 0) + 1;
     session.combo += 1;
     if (session.combo > session.maxCombo) session.maxCombo = session.combo;
     comboChanged = session.combo;
-  } else if (tightening.tightened) {
-    session.combo = 0;
-  }
+    session.knotState = 'ready';
+    session.wasSnagCinched = false;
 
-  let pointsGained = 0;
-  let timePenaltySec = 0;
-  if (session.modeId === 'time_rush') {
-    if (uncrossed > 0) {
+    if (session.modeId === 'time_rush') {
       const mult = Math.min(5, Math.max(1, session.combo));
-      pointsGained = uncrossed * 15 * mult;
+      pointsGained = unwoundDelta * 20 * mult;
       session.score += pointsGained;
     }
-    if (session.penaltyEnabled && tightening.timePenaltySec > 0) {
-      timePenaltySec = tightening.timePenaltySec;
-      session.timeRemainingSec = Math.max(0, session.timeRemainingSec - timePenaltySec);
+  } else if (cinched) {
+    session.snagCount += 1;
+    session.combo = 0;
+    session.wasSnagCinched = true;
+    session.hadSnagCinch = true;
+    session.knotState = 'cinched';
+
+    if (session.penaltyEnabled) {
+      penaltyMoves = 1;
+      moveCost = 1;
+      session.moves += 1;
+      session.totalMovesSpent = (session.totalMovesSpent || 0) + 1;
+      session.penaltyMovesTotal += 1;
+
+      if (session.modeId === 'time_rush') {
+        timePenaltySec = UNWIND_CONFIG.timeRushPenaltySec;
+        session.timeRemainingSec = Math.max(0, session.timeRemainingSec - timePenaltySec);
+      }
     }
+  } else if (snagged) {
+    session.snagCount += 1;
+    session.knotState = 'snagged';
   }
 
-  // Boss phase transitions (Phase 1 -> 2 at <=50% remaining locks, Phase 2 -> 3 at <=20%)
+  // Boss phase transitions based on remaining layers (<=50% -> Phase 2, <=20% -> Phase 3)
   let bossPhaseChanged = false;
-  if (session.modeId === 'boss' && effectiveAfter > 0) {
-    const ratio = effectiveAfter / Math.max(1, session.bossMaxHp);
+  if (session.modeId === 'boss' && layersAfter > 0) {
+    const ratio = layersAfter / Math.max(1, session.bossMaxHp);
     const nextPhase = ratio <= 0.2 ? 3 : ratio <= 0.5 ? 2 : 1;
     if (nextPhase > session.bossPhase) {
       session.bossPhase = nextPhase;
@@ -268,7 +278,8 @@ export function applyMoveResult(session, {
   let failed = false;
   let failReason = null;
 
-  const boardCleared = typeof isUntangled === 'boolean' ? isUntangled : (crossingsAfter === 0);
+  // STRICT LAYER-CLEAR GUARD: never clear if layersAfter > 0!
+  const boardCleared = Boolean(isCleared) && layersAfter === 0;
   if (boardCleared) {
     cleared = true;
     session.status = 'won';
@@ -285,7 +296,7 @@ export function applyMoveResult(session, {
   }
 
   return {
-    uncrossed,
+    unwoundDelta,
     moveCost,
     penaltyMoves,
     timePenaltySec,
@@ -305,17 +316,17 @@ export function evaluateModeClear(session, elapsedMs) {
   const moves = Math.max(1, session.moves);
 
   if (session.modeId === 'par_challenge') {
-    const par = lv.parMoves || lv.minMoves || 3;
+    const par = lv.parMoves || lv.layerCount || 4;
     let medal = 'B';
-    let medalLabel = '铜勋章 · 达标过关';
+    let medalLabel = '铜勋章 · 达标抽清';
     let earnedStars = 1;
     if (moves <= par && session.hintsUsed === 0) {
       medal = 'S';
-      medalLabel = '金勋章 · 完美精算';
+      medalLabel = '金勋章 · 零错精抽';
       earnedStars = 3;
     } else if (moves <= par + 1) {
       medal = 'A';
-      medalLabel = '银勋章 · 精准解结';
+      medalLabel = '银勋章 · 顺畅解团';
       earnedStars = Math.min(session.starCap, 2);
     }
     return {
@@ -332,7 +343,7 @@ export function evaluateModeClear(session, elapsedMs) {
 
   if (session.modeId === 'time_rush') {
     const speedBonus = Math.max(0, Math.round(25 - elapsedMs / 1000)) * 6;
-    const stageScore = 100 + lv.initialCrossings * 15 + session.maxCombo * 25 + speedBonus;
+    const stageScore = 100 + (lv.layerCount || 4) * 18 + session.maxCombo * 25 + speedBonus;
     const timeBonusSec = GAME_MODES.time_rush.clearBonusSec || 12;
     session.score += stageScore;
     session.rushStagesCleared += 1;
@@ -350,10 +361,10 @@ export function evaluateModeClear(session, elapsedMs) {
   }
 
   if (session.modeId === 'boss') {
-    const baseMin = lv.solutionMoves ? lv.solutionMoves.length : lv.minMoves;
+    const baseMin = lv.layerCount || lv.minMoves || 10;
     const earnedStars = session.hintsUsed > 0
       ? Math.min(session.starCap, 2)
-      : (moves <= baseMin + 4 ? 3 : 2);
+      : (moves <= baseMin + 2 ? 3 : 2);
     return {
       modeId: 'boss',
       bossId: lv.bossId || lv.id,
@@ -376,7 +387,6 @@ export function evaluateModeClear(session, elapsedMs) {
     };
   }
 
-  // Classic & Daily
   const earnedStars = computeStarRating(lv, moves, elapsedMs, session.hintsUsed, session.starCap);
   return {
     modeId: session.modeId,

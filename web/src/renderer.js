@@ -1,4 +1,4 @@
-// Procedural high-DPI Canvas 2D renderer with true over/under weave occlusion, contact shadows & tactile juice (zero external assets)
+// High-DPI Canvas 2D renderer for the Layered Pull-to-Unwind Yarn Ball (zero external assets)
 
 import {
   BOARD_W,
@@ -6,11 +6,12 @@ import {
   ROPE_VISUAL_RADIUS,
 } from './constants.js';
 import {
-  computeRopeAABB,
-  computeRopeBaseDrawOrder,
-  buildOverPassPlan,
-} from './geometry.js';
-import { getMidGripRange } from './physics.js';
+  getRemainingLayers,
+  getTopRemainingLayerForStrand,
+  getActiveLayerCurve,
+  isLayerBlocked,
+} from './unwind.js';
+import { lerp, clamp } from './geometry.js';
 
 function hexToRgb(hex) {
   const clean = hex.replace('#', '');
@@ -25,10 +26,7 @@ function hexToRgb(hex) {
 function shadeHex(hex, amount) {
   const { r, g, b } = hexToRgb(hex);
   const clampByte = (v) => Math.max(0, Math.min(255, Math.round(v)));
-  const nr = clampByte(r + amount);
-  const ng = clampByte(g + amount);
-  const nb = clampByte(b + amount);
-  return `rgb(${nr}, ${ng}, ${nb})`;
+  return `rgb(${clampByte(r + amount)}, ${clampByte(g + amount)}, ${clampByte(b + amount)})`;
 }
 
 function rgbaHex(hex, alpha) {
@@ -43,88 +41,102 @@ function disc(ctx, x, y, radius, fill) {
   ctx.fill();
 }
 
-function dome(ctx, radius, light, body, rim) {
-  const g = ctx.createRadialGradient(-radius * 0.36, -radius * 0.48, 0, 0, 0, radius);
+function dome(ctx, x, y, radius, light, body, rim) {
+  const g = ctx.createRadialGradient(x - radius * 0.34, y - radius * 0.44, 0, x, y, radius);
   g.addColorStop(0, light);
   g.addColorStop(0.68, body);
   g.addColorStop(1, rim);
-  disc(ctx, 0, 0, radius, g);
+  disc(ctx, x, y, radius, g);
 }
 
-function stroke(ctx, path, width, color, dx = 0, dy = 0) {
-  ctx.translate(dx, dy);
+function strokePath(ctx, path, width, color, dx = 0, dy = 0) {
+  if (dx || dy) ctx.translate(dx, dy);
   ctx.lineWidth = width;
   ctx.strokeStyle = color;
   ctx.stroke(path);
-  ctx.translate(-dx, -dy);
+  if (dx || dy) ctx.translate(-dx, -dy);
 }
 
 function midpoint(a, b) {
   return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
 }
 
-// The same quadratic centerline drives the jacket, sleeve and twist. Carry the
-// distance to the next stitch across nodes, including very short folded spans.
-function ropePaths(rope, width, yarn) {
-  const { nodes, midGrip } = rope;
-  const { minIdx, maxIdx } = getMidGripRange(nodes.length);
+/**
+ * Build smooth quadratic Path2D + twisted ply stitch Path2D for any yarn/cord polyline.
+ */
+function buildCurvePaths(points, width, yarn) {
   const body = new Path2D();
   const ply = new Path2D();
-  const sleeve = new Path2D();
-  const grip = midGrip ? new Path2D() : null;
-  const cuffs = [];
-  const pitch = yarn ? 5.5 : 7;
-  let remaining = pitch / 2;
-  let a = nodes[0];
-  body.moveTo(a.x, a.y);
-  if (midGrip) sleeve.moveTo(a.x, a.y);
-  for (let i = 1; i < nodes.length - 1; i++) {
-    const b = nodes[i];
-    const c = nodes[i + 1];
-    const end = i === nodes.length - 2 ? c : midpoint(b, c);
-    body.quadraticCurveTo(b.x, b.y, end.x, end.y);
-    if (midGrip) {
-      // Split at the control node's smoothed position. The two sleeves,
-      // illuminated grip and end rings follow exactly the same curve.
-      const section = i <= minIdx || i > maxIdx ? sleeve : grip;
-      if (i === minIdx || i === maxIdx) {
-        const left = midpoint(a, b), right = midpoint(b, end);
-        const cuff = midpoint(left, right);
-        cuffs.push(cuff);
-        section.quadraticCurveTo(left.x, left.y, cuff.x, cuff.y);
-        const next = i === minIdx ? grip : sleeve;
-        next.moveTo(cuff.x, cuff.y);
-        next.quadraticCurveTo(right.x, right.y, end.x, end.y);
-      } else {
-        section.quadraticCurveTo(b.x, b.y, end.x, end.y);
-      }
-    }
+  if (!points || points.length < 2) return { body, ply };
 
-    let x = a.x, y = a.y;
-    // Flatten for arc-length sampling only. The actual stroke remains a Bézier.
-    for (let step = 1; step <= 10; step++) {
-      const t = step / 10, u = 1 - t;
+  const pitch = yarn ? 5.6 : 7.4;
+  let remaining = pitch * 0.5;
+  let a = points[0];
+  body.moveTo(a.x, a.y);
+
+  if (points.length === 2) {
+    const b = points[1];
+    body.lineTo(b.x, b.y);
+    addPlyStitches(ply, a, b, width, pitch, remaining);
+    return { body, ply };
+  }
+
+  for (let i = 1; i < points.length - 1; i++) {
+    const b = points[i];
+    const c = points[i + 1];
+    const end = i === points.length - 2 ? c : midpoint(b, c);
+    body.quadraticCurveTo(b.x, b.y, end.x, end.y);
+
+    // Sample quadratic segment for tactile twisted yarn plies
+    let x = a.x;
+    let y = a.y;
+    const steps = 6;
+    for (let step = 1; step <= steps; step++) {
+      const t = step / steps;
+      const u = 1 - t;
       const nx = u * u * a.x + 2 * u * t * b.x + t * t * end.x;
       const ny = u * u * a.y + 2 * u * t * b.y + t * t * end.y;
-      const length = Math.hypot(nx - x, ny - y);
-      if (length > 0) {
-        const tx = (nx - x) / length, ty = (ny - y) / length;
-        const r = width * 0.46;
-        while (remaining <= length) {
-          const px = x + tx * remaining, py = y + ty * remaining;
-          const dx = (0.54 * tx - ty) * r, dy = (0.54 * ty + tx) * r;
+      const len = Math.hypot(nx - x, ny - y);
+      if (len > 0.01) {
+        const tx = (nx - x) / len;
+        const ty = (ny - y) / len;
+        const r = width * 0.45;
+        while (remaining <= len) {
+          const px = x + tx * remaining;
+          const py = y + ty * remaining;
+          const dx = (0.52 * tx - ty) * r;
+          const dy = (0.52 * ty + tx) * r;
           ply.moveTo(px - dx, py - dy);
-          ply.quadraticCurveTo(px + 3 * tx, py + 3 * ty, px + dx, py + dy);
+          ply.quadraticCurveTo(px + 2.6 * tx, py + 2.6 * ty, px + dx, py + dy);
           remaining += pitch;
         }
-        remaining -= length;
+        remaining -= len;
       }
       x = nx;
       y = ny;
     }
     a = end;
   }
-  return { body, ply, sleeve, grip, cuffs };
+
+  return { body, ply };
+}
+
+function addPlyStitches(ply, a, b, width, pitch, remaining) {
+  const len = Math.hypot(b.x - a.x, b.y - a.y);
+  if (len < 0.1) return;
+  const tx = (b.x - a.x) / len;
+  const ty = (b.y - a.y) / len;
+  const r = width * 0.45;
+  let d = remaining;
+  while (d <= len) {
+    const px = a.x + tx * d;
+    const py = a.y + ty * d;
+    const dx = (0.52 * tx - ty) * r;
+    const dy = (0.52 * ty + tx) * r;
+    ply.moveTo(px - dx, py - dy);
+    ply.quadraticCurveTo(px + 2.6 * tx, py + 2.6 * ty, px + dx, py + dy);
+    d += pitch;
+  }
 }
 
 export class BoardRenderer {
@@ -134,19 +146,18 @@ export class BoardRenderer {
     this.dpr = 1;
     this.scaleX = 1;
     this.scaleY = 1;
-    this.ropeCache = new WeakMap();
     this.bgCache = null;
     this.bgCacheKey = '';
     this.particles = [];
     this.confetti = [];
     this.floatingTexts = [];
-    this.cinchPulses = [];
-    this.blockSparks = [];
+    this.slipAnims = [];
+    this.snagPulses = [];
+    this.blockerFlash = null; // { layerId, life }
+    this.freeEndPulseMs = 0;
     this.shakeTimeMs = 0;
     this.shakeIntensity = 0;
     this.winAnimTime = 0;
-    this.lastOverPassCount = 0;
-    this.lastSelfOverPassCount = 0;
   }
 
   resize(cssWidth, cssHeight, dpr = window.devicePixelRatio || 1) {
@@ -159,7 +170,7 @@ export class BoardRenderer {
     this.canvas.style.height = `${height}px`;
     this.scaleX = width / BOARD_W;
     this.scaleY = height / BOARD_H;
-    this.bgCacheKey = ''; // Rebuild crisp background
+    this.bgCacheKey = '';
   }
 
   screenToBoard(clientX, clientY) {
@@ -181,17 +192,16 @@ export class BoardRenderer {
 
     const bgColor = theme === 'yarn' ? palette.boardBgYarn : palette.boardBgEarbud;
 
-    // Soft ambient radial gradient across board
     const grad = octx.createRadialGradient(
-      BOARD_W * 0.35, BOARD_H * 0.25, 20,
-      BOARD_W * 0.5, BOARD_H * 0.5, BOARD_H * 0.72
+      BOARD_W * 0.36, BOARD_H * 0.24, 20,
+      BOARD_W * 0.5, BOARD_H * 0.48, BOARD_H * 0.74
     );
     grad.addColorStop(0, shadeHex(bgColor, palette.isDark ? 12 : 7));
     grad.addColorStop(1, shadeHex(bgColor, palette.isDark ? -8 : -10));
     octx.fillStyle = grad;
     octx.fillRect(0, 0, BOARD_W, BOARD_H);
 
-    // Sparse recessed dots on porcelain, soft linen threads on the yarn board.
+    // Cozy woven linen grain in yarn mode
     if (theme === 'yarn') {
       octx.strokeStyle = palette.isDark ? '#FFF1CA09' : '#A8775810';
       octx.lineWidth = 0.65;
@@ -206,12 +216,16 @@ export class BoardRenderer {
       }
       octx.stroke();
     }
-    for (let y = 30; y < BOARD_H - 16; y += 28) {
+
+    // Subtle recessed craft pegboard dots
+    for (let y = 28; y < BOARD_H - 18; y += 28) {
       for (let x = 26; x < BOARD_W; x += 28) {
-        disc(octx, x, y + 0.9, 1.25, palette.isDark ? '#FFFFFF09' : '#FFFFFFCE');
-        disc(octx, x, y, 1.25, palette.dotColor);
+        disc(octx, x, y + 0.9, 1.2, palette.isDark ? '#FFFFFF09' : '#FFFFFFCE');
+        disc(octx, x, y, 1.2, palette.dotColor);
       }
     }
+
+    // Handmade stitched board border
     octx.strokeStyle = palette.isDark ? '#FFFFFF20' : '#B681662B';
     octx.lineWidth = 1.1;
     octx.beginPath();
@@ -219,19 +233,23 @@ export class BoardRenderer {
     octx.setLineDash([3, 4]);
     octx.lineCap = 'round';
     octx.stroke();
+    octx.setLineDash([]);
 
-    this.ropeCache = new WeakMap();
-    // One reusable surface for feathering overlapping bridge windows.
-    const bridge = document.createElement('canvas');
-    const diameter = ROPE_VISUAL_RADIUS * 10;
-    bridge.width = Math.ceil(diameter * this.scaleX * this.dpr);
-    bridge.height = Math.ceil(diameter * this.scaleY * this.dpr);
-    this.bridgeCtx = bridge.getContext('2d');
+    // Soft divider curve separating tangle zone from lower extracted-yarn resting shelf
+    octx.strokeStyle = palette.isDark ? 'rgba(255,255,255,0.08)' : 'rgba(163, 121, 93, 0.14)';
+    octx.lineWidth = 1;
+    octx.beginPath();
+    octx.moveTo(26, 386);
+    octx.lineTo(BOARD_W - 26, 386);
+    octx.setLineDash([4, 5]);
+    octx.stroke();
+    octx.setLineDash([]);
+
     this.bgCache = off;
     this.bgCacheKey = key;
   }
 
-  spawnUncrossSparkles(x, y, color = '#FFCA3A', count = 10) {
+  spawnSparkles(x, y, color = '#FFCA3A', count = 11) {
     for (let i = 0; i < count; i++) {
       const ang = (Math.PI * 2 * i) / count + Math.random() * 0.4;
       const spd = 1.3 + Math.random() * 2.8;
@@ -240,31 +258,49 @@ export class BoardRenderer {
         y,
         vx: Math.cos(ang) * spd,
         vy: Math.sin(ang) * spd,
-        size: 2.2 + Math.random() * 2.5,
+        size: 2.2 + Math.random() * 2.4,
         life: 1.0,
-        decay: 0.032 + Math.random() * 0.022,
+        decay: 0.032 + Math.random() * 0.02,
         color,
       });
     }
   }
 
-  triggerCinchPulse(x, y, isSevere = false) {
-    this.shakeTimeMs = isSevere ? 260 : 150;
-    this.shakeIntensity = isSevere ? 4.2 : 2.2;
-    if (typeof x === 'number' && typeof y === 'number') {
-      this.cinchPulses.push({
-        x,
-        y,
-        life: 1.0,
-        severe: isSevere,
-      });
-      this.spawnUncrossSparkles(x, y, isSevere ? '#FF4D4F' : '#F59E0B', isSevere ? 12 : 7);
+  addSlipAnimation(slipAnim) {
+    if (!slipAnim) return;
+    this.slipAnims.push({
+      ...slipAnim,
+      elapsedMs: 0,
+    });
+    if (slipAnim.exitPoint) {
+      this.spawnSparkles(slipAnim.exitPoint.x, slipAnim.exitPoint.y, '#FFE082', 10);
     }
   }
 
+  triggerSnagFeedback(x, y, blockerLayerId = null, isCinch = false) {
+    if (typeof x === 'number' && typeof y === 'number') {
+      const last = this.snagPulses[this.snagPulses.length - 1];
+      if (!last || last.life < 0.72 || Math.hypot(last.x - x, last.y - y) > 14 || isCinch) {
+        this.snagPulses.push({ x, y, life: 1.0, severe: isCinch });
+      }
+      if (isCinch) {
+        this.spawnSparkles(x, y, '#FF4D4F', 12);
+      }
+    }
+    if (blockerLayerId !== null && blockerLayerId !== undefined) {
+      this.blockerFlash = { layerId: blockerLayerId, life: 1.0 };
+    }
+    this.shakeTimeMs = Math.max(this.shakeTimeMs, isCinch ? 250 : 100);
+    this.shakeIntensity = Math.max(this.shakeIntensity, isCinch ? 4.0 : 1.7);
+  }
+
+  pulseAllFreeEnds() {
+    this.freeEndPulseMs = 650;
+  }
+
   spawnFloatingText(x, y, text, color = '#2CA58D') {
-    const safeX = Math.max(58, Math.min(BOARD_W - 58, x));
-    const safeY = Math.max(40, Math.min(BOARD_H - 36, y));
+    const safeX = clamp(x, 60, BOARD_W - 60);
+    const safeY = clamp(y, 40, BOARD_H - 40);
     this.floatingTexts.push({
       x: safeX,
       y: safeY,
@@ -281,56 +317,50 @@ export class BoardRenderer {
     const total = isBoss ? 84 : 48;
     for (let i = 0; i < total; i++) {
       const ang = -Math.PI * 0.5 + (Math.random() - 0.5) * 1.5;
-      const spd = (isBoss ? 3.8 : 3.2) + Math.random() * 5.4;
+      const spd = (isBoss ? 3.8 : 3.2) + Math.random() * 5.2;
       this.confetti.push({
         x: BOARD_W * (0.15 + Math.random() * 0.7),
-        y: BOARD_H * (0.35 + Math.random() * 0.28),
+        y: BOARD_H * (0.34 + Math.random() * 0.28),
         vx: Math.cos(ang) * spd,
-        vy: Math.sin(ang) * spd - 1.6,
+        vy: Math.sin(ang) * spd - 1.5,
         w: 5 + Math.random() * 5.5,
         h: 3 + Math.random() * 3.5,
         rot: Math.random() * Math.PI * 2,
-        vrot: (Math.random() - 0.5) * 0.26,
+        vrot: (Math.random() - 0.5) * 0.25,
         color: colors[i % colors.length],
         life: 1.0,
       });
     }
   }
 
-  triggerBlockSpark(x, y) {
-    if (typeof x !== 'number' || typeof y !== 'number') return;
-    // Throttle overlapping sparks at same contact point
-    if (this.blockSparks.length > 0) {
-      const last = this.blockSparks[this.blockSparks.length - 1];
-      if (last.life > 0.72 && Math.hypot(last.x - x, last.y - y) < 16) return;
-    }
-    this.blockSparks.push({ x, y, life: 1.0 });
-    this.shakeTimeMs = Math.max(this.shakeTimeMs, 90);
-    this.shakeIntensity = Math.max(this.shakeIntensity, 1.5);
-  }
-
-  triggerPegFlipEffect(x, y, color = '#2CA58D') {
-    this.cinchPulses.push({ x, y, life: 1.0, severe: false, isFlip: true, color });
-    this.spawnUncrossSparkles(x, y, color, 12);
-  }
-
   clearEffects() {
     this.particles = [];
     this.confetti = [];
     this.floatingTexts = [];
-    this.cinchPulses = [];
-    this.blockSparks = [];
+    this.slipAnims = [];
+    this.snagPulses = [];
+    this.blockerFlash = null;
+    this.freeEndPulseMs = 0;
     this.shakeTimeMs = 0;
     this.winAnimTime = 0;
   }
 
   updateEffects(dt) {
     const factor = Math.min(2, dt / 16.67);
-    if (this.winAnimTime > 0) {
-      this.winAnimTime += dt * 0.001;
+    if (this.winAnimTime > 0) this.winAnimTime += dt * 0.001;
+    if (this.shakeTimeMs > 0) this.shakeTimeMs = Math.max(0, this.shakeTimeMs - dt);
+    if (this.freeEndPulseMs > 0) this.freeEndPulseMs = Math.max(0, this.freeEndPulseMs - dt);
+    if (this.blockerFlash) {
+      this.blockerFlash.life -= 0.035 * factor;
+      if (this.blockerFlash.life <= 0) this.blockerFlash = null;
     }
-    if (this.shakeTimeMs > 0) {
-      this.shakeTimeMs = Math.max(0, this.shakeTimeMs - dt);
+
+    for (let i = this.slipAnims.length - 1; i >= 0; i--) {
+      const anim = this.slipAnims[i];
+      anim.elapsedMs += dt;
+      if (anim.elapsedMs >= anim.durationMs) {
+        this.slipAnims.splice(i, 1);
+      }
     }
 
     for (let i = this.particles.length - 1; i >= 0; i--) {
@@ -343,16 +373,10 @@ export class BoardRenderer {
       if (p.life <= 0) this.particles.splice(i, 1);
     }
 
-    for (let i = this.cinchPulses.length - 1; i >= 0; i--) {
-      const cp = this.cinchPulses[i];
-      cp.life -= 0.028 * factor;
-      if (cp.life <= 0) this.cinchPulses.splice(i, 1);
-    }
-
-    for (let i = this.blockSparks.length - 1; i >= 0; i--) {
-      const bs = this.blockSparks[i];
-      bs.life -= 0.055 * factor;
-      if (bs.life <= 0) this.blockSparks.splice(i, 1);
+    for (let i = this.snagPulses.length - 1; i >= 0; i--) {
+      const sp = this.snagPulses[i];
+      sp.life -= 0.036 * factor;
+      if (sp.life <= 0) this.snagPulses.splice(i, 1);
     }
 
     for (let i = this.floatingTexts.length - 1; i >= 0; i--) {
@@ -370,353 +394,346 @@ export class BoardRenderer {
       c.vx *= 0.985;
       c.rot += c.vrot * factor;
       c.life -= 0.011 * factor;
-      if (c.life <= 0 || c.y > BOARD_H + 20) {
-        this.confetti.splice(i, 1);
-      }
+      if (c.life <= 0 || c.y > BOARD_H + 20) this.confetti.splice(i, 1);
     }
   }
 
-  drawPeg(ctx, peg, theme, palette, highlightPulse = 0, wrapInfo = null, nowSec = 0) {
-    const { x, y, r } = peg;
-    ctx.save();
-    ctx.translate(x, y);
-    if (highlightPulse > 0) {
-      ctx.beginPath();
-      ctx.arc(0, 0, r + 7 + highlightPulse * 6, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(232, 155, 45, ${0.65 - highlightPulse * 0.45})`;
-      ctx.lineWidth = 2.6;
-      ctx.stroke();
-    }
-    if (wrapInfo && wrapInfo.hasWrap) {
-      const pulse = 0.5 + 0.5 * Math.sin(nowSec * 4.8);
-      if (wrapInfo.canFlip) {
-        // Ready-to-flip glowing mint lift ring on the peg cap!
-        ctx.beginPath();
-        ctx.arc(0, 0, r + 6 + pulse * 4.5, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(44, 165, 141, ${0.78 - pulse * 0.32})`;
-        ctx.lineWidth = 2.6;
-        ctx.stroke();
-      } else {
-        // Wrapped but currently locked under another rope or taut
-        ctx.beginPath();
-        ctx.arc(0, 0, r + 5.5, 0, Math.PI * 2);
-        ctx.setLineDash([4, 3]);
-        ctx.strokeStyle = wrapInfo.ropeColor ? rgbaHex(wrapInfo.ropeColor, 0.78) : 'rgba(232, 155, 45, 0.75)';
-        ctx.lineWidth = 2.1;
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
-    }
-    this.drawPinShadow(ctx, r, palette.isDark);
-    disc(ctx, 0, 1.8, r, '#A16B48');
-    dome(ctx, r, '#FFFADE', '#F6CC93', '#BA8053');
-    if (theme === 'yarn') {
-      this.drawWoodGrain(ctx, r);
-    } else {
-      disc(ctx, 0, 0, r - 2, '#FFEDC4');
-      dome(ctx, r - 3, '#FFF6DE', '#F2C78B', '#D69759');
-      ctx.rotate(0.65);
-      ctx.lineCap = 'round';
-      for (const [dy, color] of [[1.1, '#FFEDC4'], [0, '#9D6B48']]) {
-        ctx.beginPath();
-        ctx.moveTo(-r * 0.46, dy);
-        ctx.lineTo(r * 0.46, dy);
-        ctx.strokeStyle = color;
-        ctx.lineWidth = 2.2;
-        ctx.stroke();
-      }
-      ctx.rotate(-0.65);
-    }
-    // Crisp upward flip chevron on peg top cap when a wrapped bight is ready to flip over!
-    if (wrapInfo && wrapInfo.hasWrap && wrapInfo.canFlip) {
-      disc(ctx, 0, -1, r * 0.56, 'rgba(44, 165, 141, 0.92)');
-      ctx.beginPath();
-      ctx.moveTo(-3.4, 0.8);
-      ctx.lineTo(0, -3.2);
-      ctx.lineTo(3.4, 0.8);
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 2.0;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  drawPinShadow(ctx, r, dark) {
-    const g = ctx.createRadialGradient(1, 3, r * 0.6, 1, 3, r * 1.56);
-    g.addColorStop(0, dark ? '#000B' : '#613D396B');
-    g.addColorStop(1, dark ? '#0000' : '#613D3900');
-    disc(ctx, 1, 3, r * 1.56, g);
-  }
-
-  drawWoodGrain(ctx, r) {
-    ctx.lineWidth = 0.85;
-    ctx.strokeStyle = '#A4673A70';
-    for (const k of [0.28, 0.48, 0.71]) {
-      ctx.beginPath();
-      ctx.ellipse(-0.5, 0, r * k, r * k * 0.84, -0.6, k, 5.9);
-      ctx.stroke();
-    }
-  }
-
-  drawEndpoint(ctx, pin, nextNode, color, theme, palette, isLocked = false) {
-    const tint = isLocked ? '#E8BF70' : color;
-    ctx.save();
-    ctx.translate(pin.x, pin.y);
-    this.drawPinShadow(ctx, 11, palette.isDark);
-    if (theme === 'earbud') {
-      // Strain relief with metal collar, aligned to the cable.
-      ctx.save();
-      ctx.rotate(Math.atan2(nextNode.y - pin.y, nextNode.x - pin.x));
-      const collar = ctx.createLinearGradient(0, -8, 0, 8);
-      collar.addColorStop(0, '#938795');
-      collar.addColorStop(0.27, '#FFFEF7');
-      collar.addColorStop(0.57, '#DCD9DE');
-      collar.addColorStop(1, '#817781');
-      ctx.fillStyle = collar;
-      ctx.beginPath();
-      ctx.roundRect(3, -7.7, 12, 15.4, 2.4);
-      ctx.fill();
-      ctx.fillStyle = '#624C642F';
-      ctx.fillRect(12, -7.7, 1, 15.4);
-      ctx.restore();
-      disc(ctx, 0, 1.2, 11, '#968995');
-      dome(ctx, 11, '#FFFFFF', '#FFFDF9', '#B4ABB4');
-      disc(ctx, 0, 0, 7.9, '#938895');
-      dome(ctx, 7, '#FFFDFD', tint, shadeHex(tint, -34));
-      disc(ctx, -2.1, -2.7, 1.55, '#FFFFFFBB');
-    } else {
-      disc(ctx, 0, 1.7, 11, '#986545');
-      dome(ctx, 11, '#FFF3DB', '#EFC28D', '#B97B51');
-      this.drawWoodGrain(ctx, 11);
-      ctx.beginPath();
-      ctx.arc(0, 0, 7.2, 0, 2 * Math.PI);
-      ctx.strokeStyle = shadeHex(tint, -40);
-      ctx.lineWidth = 3.9;
-      ctx.stroke();
-      ctx.strokeStyle = tint;
-      ctx.lineWidth = 2.8;
-      ctx.stroke();
-    }
-    ctx.restore();
-  }
-
-  strokeRopeMaterial(ctx, paths, rope, color, w, yarn, dark) {
-    const { body, ply, sleeve } = paths;
+  /**
+   * Stroke a lush cylindrical yarn or glossy earbud cord with twisted ply stitches & layered shadow.
+   */
+  strokeYarnCurve(ctx, points, color, width, yarn, dark, shadowStrength = 1.0, glowColor = null) {
+    if (!points || points.length < 2) return;
+    const { body, ply } = buildCurvePaths(points, width, yarn);
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    // Nested contours approximate a cylindrical gradient even at hairpins.
-    // Shrinking and shifting the contours moves the key light to the top left.
-    stroke(ctx, body, w + 1.8, shadeHex(color, -53));
-    stroke(ctx, body, w + 1.0, shadeHex(color, -31), -0.08, -0.18);
-    stroke(ctx, body, w, shadeHex(color, -13), -0.23, -0.46);
-    stroke(ctx, body, w * 0.88, color, -0.4, -0.75);
-    stroke(ctx, body, w * 0.73, '#FFFFFF21', -0.62, -1.08);
-    stroke(ctx, body, w * 0.56, '#FFFFFF21', -0.85, -1.45);
-    stroke(ctx, ply, yarn ? 2.25 : 1.1, yarn ? '#48253F54' : '#48253F28');
-    stroke(ctx, ply, yarn ? 1.65 : 0.95, yarn ? '#FFFFFF8C' : '#FFFFFF54', -0.85, -0.8);
-    stroke(ctx, body, w * 0.35, '#FFFFFF26', -1.1, -1.9);
-    stroke(ctx, body, w * 0.14, yarn ? '#FFFFFF18' : '#FFFFFF52', -1.45, -2.35);
+    // Layered contact drop shadow onto underlying yarn layers!
+    const shadowInk = dark ? '#000000' : '#532F3D';
+    const op = (dark ? 1.85 : 1.0) * shadowStrength;
+    strokePath(ctx, body, width + 8.5, rgbaHex(shadowInk, 0.055 * op), 1.3, 3.2);
+    strokePath(ctx, body, width + 4.8, rgbaHex(shadowInk, 0.11 * op), 0.9, 2.1);
+    strokePath(ctx, body, width + 2.2, rgbaHex(shadowInk, 0.15 * op), 0.4, 1.1);
 
-    if (rope.midGrip) {
-      stroke(ctx, sleeve, w + 1.6, dark ? '#121622B8' : '#37364E85');
-      for (const pt of paths.cuffs) {
-        disc(ctx, pt.x, pt.y, w * 0.57, shadeHex(color, -40));
-        disc(ctx, pt.x, pt.y, w * 0.46, '#FFFDF9');
-        disc(ctx, pt.x, pt.y, w * 0.28, color);
-      }
+    if (glowColor) {
+      strokePath(ctx, body, width + 8.5, glowColor);
     }
-    if (rope.locked) {
-      for (const idx of [5, 10, 15]) {
-        const pt = rope.nodes[idx];
-        disc(ctx, pt.x, pt.y, 5.8, '#735440');
-        disc(ctx, pt.x, pt.y, 4.6, '#E8C068');
-        disc(ctx, pt.x - 1.2, pt.y - 1.2, 1.6, '#FFF6D6');
-      }
-    }
+
+    // Cylindrical shaded contours (macaron yarn softness + key highlight top-left)
+    strokePath(ctx, body, width + 1.8, shadeHex(color, -52));
+    strokePath(ctx, body, width + 0.9, shadeHex(color, -28), -0.08, -0.18);
+    strokePath(ctx, body, width, shadeHex(color, -12), -0.22, -0.44);
+    strokePath(ctx, body, width * 0.87, color, -0.38, -0.72);
+    strokePath(ctx, body, width * 0.72, '#FFFFFF24', -0.60, -1.04);
+    strokePath(ctx, body, width * 0.54, '#FFFFFF22', -0.82, -1.40);
+    // Twisted wool ply ridges
+    strokePath(ctx, ply, yarn ? 2.15 : 1.05, yarn ? '#48253F4C' : '#48253F24');
+    strokePath(ctx, ply, yarn ? 1.55 : 0.90, yarn ? '#FFFFFF88' : '#FFFFFF52', -0.8, -0.75);
+    strokePath(ctx, body, width * 0.34, '#FFFFFF26', -1.05, -1.8);
+    strokePath(ctx, body, width * 0.14, yarn ? '#FFFFFF1A' : '#FFFFFF56', -1.4, -2.25);
   }
 
-  // Cache only the bounds of each rope, snapped to device pixels. The bridge
-  // samples the very same pixels as the base pass, including braided details.
-  ropeLayer(rope, theme, palette, dragging, dimmed) {
-    const sx = this.scaleX * this.dpr, sy = this.scaleY * this.dpr;
-    const width = ROPE_VISUAL_RADIUS * 2 * (dragging ? 1.07 : 1);
-    const { nodes } = rope;
-    const old = this.ropeCache.get(rope);
-    if (old && old.width === width && old.dimmed === dimmed &&
-        nodes.every((p, i) => old.xy[2 * i] === p.x && old.xy[2 * i + 1] === p.y)) {
-      return old;
-    }
+  /**
+   * Draw the shrinking soft yarn-ball core shadow under the remaining layers.
+   */
+  drawTangleCore(ctx, board, remainingCount, totalCount, palette) {
+    if (remainingCount <= 0) return;
+    const bulkRatio = clamp(remainingCount / Math.max(1, totalCount), 0.18, 1);
+    const cores = board.cores || [{ x: 180, y: 204 }];
+    const isMulti = cores.length > 1;
+    const maxR = isMulti ? 46 : 64;
+    const r = 18 + (maxR - 18) * Math.pow(bulkRatio, 0.72);
 
-    const { minX, minY, maxX, maxY } = computeRopeAABB(nodes);
-    const left = Math.floor((minX - 12) * sx), top = Math.floor((minY - 12) * sy);
-    const w = Math.ceil((maxX + 12) * sx) - left, h = Math.ceil((maxY + 12) * sy) - top;
-    const canvas = old?.canvas || document.createElement('canvas');
-    // Leave spare room during drags to avoid reallocating on every move.
-    if (!old || w > canvas.width || h > canvas.height) {
-      canvas.width = Math.max(old?.canvas.width || 0, w + Math.ceil(32 * sx));
-      canvas.height = Math.max(old?.canvas.height || 0, h + Math.ceil(32 * sy));
-    }
-    const ctx = canvas.getContext('2d');
-    ctx.setTransform(sx, 0, 0, sy, -left, -top);
-    ctx.clearRect(left / sx, top / sy, canvas.width / sx, canvas.height / sy);
-    const color = rope.locked ? (palette.isDark ? '#8B95A8' : '#74798A')
-      : palette.colors[rope.colorIndex % palette.colors.length];
-    const yarn = theme === 'yarn';
-    const paths = ropePaths(rope, width, yarn);
-    this.strokeRopeMaterial(ctx, paths, rope, color, width, yarn, palette.isDark);
-    // Keep the silhouette opaque so the under-strand never bleeds through.
-    if (dimmed) {
-      ctx.globalCompositeOperation = 'source-atop';
-      ctx.fillStyle = palette.isDark ? '#16182936' : '#FFFAF32B';
-      ctx.fillRect(left / sx, top / sy, w / sx, h / sy);
-      ctx.globalCompositeOperation = 'source-over';
-    }
-    const layer = {
-      canvas, paths, width, color, dimmed, left, top, w, h,
-      xy: nodes.flatMap(({ x, y }) => [x, y]),
-    };
-    this.ropeCache.set(rope, layer);
-    return layer;
-  }
-
-  drawRope(ctx, layer, palette, dragging, highlighted, nowSec, winGlow) {
-    const { canvas, paths, width, color, left, top, w, h } = layer;
-    const sx = this.scaleX * this.dpr, sy = this.scaleY * this.dpr;
-    const shadow = palette.isDark ? '#000000' : '#623D47';
-    const opacity = palette.isDark ? 2.1 : 1;
-    const drop = dragging ? 7 : 3;
-    stroke(ctx, paths.body, width + 11, rgbaHex(shadow, 0.022 * opacity), 1.6, drop + 1);
-    stroke(ctx, paths.body, width + 8, rgbaHex(shadow, 0.034 * opacity), 1.4, drop + 0.5);
-    stroke(ctx, paths.body, width + 5, rgbaHex(shadow, 0.05 * opacity), 1.2, drop);
-    stroke(ctx, paths.body, width + 3, rgbaHex(shadow, 0.06 * opacity), 1, drop - 0.4);
-    stroke(ctx, paths.body, width + 1, rgbaHex(shadow, 0.08 * opacity), 0.7, drop - 0.8);
-    if (highlighted || winGlow > 0) {
-      const glow = winGlow > 0
-        ? rgbaHex('#FFDA5C', Math.min(0.65, winGlow * 0.6))
-        : rgbaHex(color, 0.26 + 0.15 * Math.sin(nowSec * 5.2));
-      stroke(ctx, paths.body, width + 10, glow);
-    }
-    if (paths.grip) {
-      stroke(ctx, paths.grip, width + 7, rgbaHex('#FFFFFF', 0.58 + 0.29 * Math.sin(nowSec * 4.5)));
-    }
-    ctx.drawImage(canvas, 0, 0, w, h, left / sx, top / sy, w / sx, h / sy);
-  }
-
-  drawCrossingOverBridge(ctx, patch, layer, dark) {
-    const { x, y, crossing } = patch;
-    const { canvas, left, top } = layer;
-    const sx = this.scaleX * this.dpr, sy = this.scaleY * this.dpr;
-    // Shallow intersections need a longer overlap. Fade the contact shadow
-    // before the clip boundary so it never leaves a hard disk on the board.
-    const angle = Math.abs(Math.sin(crossing.overAngle - crossing.underAngle));
-    const r = ROPE_VISUAL_RADIUS * (3 + 1.8 * (1 - angle));
-    const shadow = ctx.createRadialGradient(x + 0.6, y + 1.6, 4, x, y, r * 0.88);
-    const ink = dark ? '#000000' : '#442336';
-    const alpha = patch.contactShadowOpacity * (dark ? 1.55 : 0.92);
-    shadow.addColorStop(0, rgbaHex(ink, alpha));
-    shadow.addColorStop(0.44, rgbaHex(ink, alpha * 0.56));
-    shadow.addColorStop(1, rgbaHex(ink, 0));
     ctx.save();
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, 2 * Math.PI);
-    ctx.clip();
-    ctx.globalAlpha = 0.38;
-    stroke(ctx, layer.paths.body, layer.width + 12, shadow, 0.5, 1);
-    ctx.globalAlpha = 0.7;
-    stroke(ctx, layer.paths.body, layer.width + 7, shadow, 0.3, 0.6);
-    ctx.globalAlpha = 1;
-    const dx = Math.floor((x - r) * sx), dy = Math.floor((y - r) * sy);
-    const w = Math.ceil(r * 2 * sx) + 1, h = Math.ceil(r * 2 * sy) + 1;
-    // Preserve full opacity at the crossing, fading only the outer band.
-    // Otherwise a neighboring bridge in a dense knot can end in a hard cut.
-    const bridge = this.bridgeCtx;
-    bridge.clearRect(0, 0, w, h);
-    bridge.drawImage(canvas, dx - left, dy - top, w, h, 0, 0, w, h);
-    const cx = x * sx - dx, cy = y * sy - dy;
-    const mask = bridge.createRadialGradient(cx, cy, r * sx * 0.55, cx, cy, r * sx);
-    mask.addColorStop(0, '#000');
-    mask.addColorStop(1, '#0000');
-    bridge.globalCompositeOperation = 'destination-in';
-    bridge.fillStyle = mask;
-    bridge.fillRect(0, 0, w, h);
-    bridge.globalCompositeOperation = 'source-over';
-    ctx.drawImage(bridge.canvas, 0, 0, w, h, dx / sx, dy / sy, w / sx, h / sy);
+    for (const c of cores) {
+      const shadow = ctx.createRadialGradient(c.x + 2, c.y + 6, r * 0.25, c.x + 2, c.y + 6, r * 1.48);
+      shadow.addColorStop(0, palette.isDark ? 'rgba(0,0,0,0.48)' : 'rgba(105, 68, 72, 0.18)');
+      shadow.addColorStop(0.65, palette.isDark ? 'rgba(0,0,0,0.18)' : 'rgba(105, 68, 72, 0.06)');
+      shadow.addColorStop(1, 'rgba(0,0,0,0)');
+      disc(ctx, c.x + 2, c.y + 6, r * 1.48, shadow);
+
+      // Soft inner core wool cushion
+      const coreGrad = ctx.createRadialGradient(c.x - r * 0.25, c.y - r * 0.25, 2, c.x, c.y, r * 0.86);
+      coreGrad.addColorStop(0, palette.isDark ? '#2B2F42' : '#FFFDF9');
+      coreGrad.addColorStop(1, palette.isDark ? '#1B1E2C' : '#F3E3D6');
+      disc(ctx, c.x, c.y, r * 0.86, coreGrad);
+    }
     ctx.restore();
   }
 
   /**
-   * Subtle crossing markers — ONLY rendered on tutorial levels (1-3)!
-   * Formal levels (4+) keep the board spoiler-free so players read the over/under knot structure!
+   * Draw the neat side resting yarn coils along the lower shelf as yarn is extracted!
    */
-  drawTutorialCrossingMarkers(ctx, crossings, nowSec) {
-    if (!crossings || crossings.length === 0) return;
-    const pulse = 0.5 + 0.5 * Math.sin(nowSec * 4.5);
+  drawExtractedTray(ctx, board, theme, palette) {
+    const yarn = theme === 'yarn';
+    ctx.save();
+
+    // Subtle shelf caption
+    ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = palette.isDark ? 'rgba(255,255,255,0.28)' : 'rgba(138, 102, 86, 0.45)';
+    ctx.fillText('已抽出的毛线整理区', BOARD_W * 0.5, 400);
+
+    for (const strand of board.strands) {
+      const color = palette.colors[strand.colorIndex % palette.colors.length];
+      const ax = strand.trayAnchor.x;
+      const ay = strand.trayAnchor.y;
+
+      if (strand.pulledTrayLength <= 1) {
+        // Empty resting slot ring
+        ctx.beginPath();
+        ctx.arc(ax, ay, 11, 0, Math.PI * 2);
+        ctx.setLineDash([2.5, 3]);
+        ctx.strokeStyle = rgbaHex(color, 0.45);
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.setLineDash([]);
+        continue;
+      }
+
+      // Draw a cozy spiral coil growing proportionally to extracted length!
+      const ratio = clamp(strand.pulledTrayLength / Math.max(80, strand.totalLength - strand.initialFreeLength), 0.15, 1);
+      const turns = 1.15 + ratio * 1.9;
+      const maxR = 11 + ratio * 11;
+      const pts = [];
+      const steps = 22;
+      for (let i = 0; i <= steps; i++) {
+        const t = i / steps;
+        const a = t * turns * Math.PI * 2;
+        const rad = 3.5 + t * (maxR - 3.5);
+        pts.push({ x: ax + Math.cos(a) * rad, y: ay + Math.sin(a) * rad * 0.72 });
+      }
+      this.strokeYarnCurve(ctx, pts, color, yarn ? 6.8 : 5.8, yarn, palette.isDark, 0.45);
+
+      // Mint checkmark badge when strand is 100% extracted!
+      if (strand.isCompletelyFree) {
+        disc(ctx, ax + maxR * 0.72, ay - maxR * 0.52, 6.2, '#2CA58D');
+        ctx.beginPath();
+        ctx.moveTo(ax + maxR * 0.72 - 2.6, ay - maxR * 0.52);
+        ctx.lineTo(ax + maxR * 0.72 - 0.5, ay - maxR * 0.52 + 2.2);
+        ctx.lineTo(ax + maxR * 0.72 + 2.8, ay - maxR * 0.52 - 2.0);
+        ctx.strokeStyle = '#FFFFFF';
+        ctx.lineWidth = 1.7;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Draw special wrap collar/direction indicators (slip-loop collar, directional tangent chevron, double-turn glint).
+   */
+  drawLayerDetailMarker(ctx, layer, color, palette) {
+    const mp = layer.exitPoint;
+    if (layer.kind === 'slip_loop') {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(mp.x, mp.y, 7.5, 0, Math.PI * 2);
+      ctx.strokeStyle = palette.isDark ? 'rgba(255,255,255,0.65)' : '#FFFFFFCC';
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(mp.x, mp.y, 7.5, 0, Math.PI * 2);
+      ctx.strokeStyle = shadeHex(color, -38);
+      ctx.lineWidth = 1.1;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (layer.requiredDirection) {
+      const ang = Math.atan2(layer.pullDirection.y, layer.pullDirection.x);
+      ctx.save();
+      ctx.translate(mp.x + layer.pullDirection.x * 11, mp.y + layer.pullDirection.y * 11);
+      ctx.rotate(ang);
+      ctx.beginPath();
+      ctx.moveTo(-3.5, -4.5);
+      ctx.lineTo(3.5, 0);
+      ctx.lineTo(-3.5, 4.5);
+      ctx.strokeStyle = palette.isDark ? '#FFF4D2' : '#524051CC';
+      ctx.lineWidth = 2.1;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Draw a strand's visible free end (线头): plush yarn tassel bead or sleek metallic earbud plug.
+   */
+  drawFreeEndTip(ctx, strand, topLayer, color, theme, palette, opts) {
+    const { isDragging, isBlocked, isHinted, isTutorialTarget, nowSec } = opts;
+    const tip = strand.freeEnd;
+    const nodes = strand.tailNodes;
+    const prev = nodes.length >= 2 ? nodes[nodes.length - 2] : topLayer.exitPoint;
+    const ang = Math.atan2(tip.y - prev.y, tip.x - prev.x);
 
     ctx.save();
-    for (let i = 0; i < crossings.length; i++) {
-      const c = crossings[i];
-      const radius = 9 + pulse * 2.5;
+    ctx.translate(tip.x, tip.y);
+
+    // Gentle pulse when player tapped the middle of the ball (teaching: grab the free ends!)
+    if (this.freeEndPulseMs > 0) {
+      const k = this.freeEndPulseMs / 650;
       ctx.beginPath();
-      ctx.arc(c.x, c.y, radius, 0, Math.PI * 2);
-      ctx.fillStyle = `rgba(190, 87, 120, ${0.05 + pulse * 0.03})`;
-      ctx.fill();
-      ctx.strokeStyle = `rgba(190, 87, 120, ${0.4 + pulse * 0.2})`;
-      ctx.lineWidth = 1.5;
+      ctx.arc(0, 0, 14 + (1 - k) * 14, 0, Math.PI * 2);
+      ctx.strokeStyle = rgbaHex(color, k * 0.85);
+      ctx.lineWidth = 2.5;
       ctx.stroke();
     }
+
+    // Breathing highlight ring on Tutorial L1 target or Hint target
+    if (isTutorialTarget || isHinted) {
+      const pulse = (nowSec * 1.45) % 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, 11 + pulse * 14, 0, Math.PI * 2);
+      ctx.strokeStyle = isHinted
+        ? `rgba(44, 165, 141, ${0.85 * (1 - pulse)})`
+        : rgbaHex(color, 0.85 * (1 - pulse));
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+    }
+
+    // Live radial unwind progress ring while pulling an unblocked free end!
+    if (isDragging && !isBlocked && topLayer.pullProgress > 0.03) {
+      ctx.beginPath();
+      ctx.arc(0, 0, 15.5, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * topLayer.pullProgress);
+      ctx.strokeStyle = '#2CA58D';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    // Soft drop shadow
+    const sh = ctx.createRadialGradient(1, 3, 2, 1, 3, 14);
+    sh.addColorStop(0, palette.isDark ? 'rgba(0,0,0,0.65)' : 'rgba(84, 52, 62, 0.34)');
+    sh.addColorStop(1, 'rgba(0,0,0,0)');
+    disc(ctx, 1, 3, 14, sh);
+
+    if (theme === 'earbud') {
+      // Metallic earbud plug oriented outward
+      ctx.rotate(ang);
+      // Rubber boot
+      ctx.fillStyle = shadeHex(color, -26);
+      ctx.beginPath();
+      ctx.roundRect(-8, -5.2, 11, 10.4, 3);
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.roundRect(-7, -4.0, 9.5, 6.2, 2.4);
+      ctx.fill();
+      // Metallic pin tip
+      const metal = ctx.createLinearGradient(0, -3.5, 0, 3.5);
+      metal.addColorStop(0, '#FFFFFF');
+      metal.addColorStop(0.5, '#D2D6E0');
+      metal.addColorStop(1, '#7D8291');
+      ctx.fillStyle = metal;
+      ctx.beginPath();
+      ctx.roundRect(3, -2.5, 9.5, 5, 2.2);
+      ctx.fill();
+      ctx.fillStyle = '#4B4F5C';
+      ctx.fillRect(7.5, -2.5, 1.2, 5);
+    } else {
+      // Plush macaron yarn tassel end (线头) with crisp white grip ring!
+      const r = isDragging ? 10.6 : 9.2;
+      // Outer tactile white grip rim
+      disc(ctx, 0, 0, r + 2.2, palette.isDark ? '#262C3D' : '#FFFDFB');
+      ctx.beginPath();
+      ctx.arc(0, 0, r + 2.2, 0, Math.PI * 2);
+      ctx.strokeStyle = shadeHex(color, -32);
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+      // Soft yarn knot dome
+      dome(ctx, 0, 0, r, '#FFFDFD', color, shadeHex(color, -34));
+      // Mini frayed wool tuft flick sticking out in tangent direction
+      ctx.rotate(ang);
+      ctx.strokeStyle = shadeHex(color, -20);
+      ctx.lineWidth = 2.0;
+      ctx.lineCap = 'round';
+      for (const dy of [-2.4, 0, 2.4]) {
+        ctx.beginPath();
+        ctx.moveTo(r * 0.72, dy * 0.5);
+        ctx.lineTo(r + 4.2, dy * 1.15);
+        ctx.stroke();
+      }
+      // Subtle specular tuft dot
+      disc(ctx, -2.4, -2.8, 1.9, 'rgba(255,255,255,0.72)');
+    }
+
     ctx.restore();
   }
 
   /**
-   * Minimalist single-finger gesture for Level 1 tutorial ONLY:
-   * Shows ONLY a gentle pulsing touch circle nudging along the cord (NO dashed arrow, NO target answer ring!).
+   * Draw active "line slipping out from ring mouth into side coil" animations!
    */
-  drawMinimalSwipeGesture(ctx, guideMove, nowSec) {
-    if (!guideMove || !guideMove.from || !guideMove.waypoints || guideMove.waypoints.length === 0) return;
-    const start = guideMove.from;
-    const end = guideMove.waypoints[guideMove.waypoints.length - 1];
-    const dx = end.x - start.x;
-    const dy = end.y - start.y;
-    const distLen = Math.hypot(dx, dy) || 1;
-    // Short subtle nudge (~54px) showing "drag the cord", NEVER pointing out the exact destination!
-    const nudgeLen = Math.min(54, distLen * 0.34);
-    const nx = dx / distLen;
-    const ny = dy / distLen;
+  drawSlipAnimations(ctx, theme, palette) {
+    const yarn = theme === 'yarn';
+    for (const anim of this.slipAnims) {
+      const t = clamp(anim.elapsedMs / anim.durationMs, 0, 1);
+      const ease = 1 - Math.pow(1 - t, 3);
+      const color = palette.colors[anim.colorIndex % palette.colors.length];
 
-    const cycle = (nowSec * 0.62) % 1;
-    const tRaw = Math.max(0, Math.min(1, (cycle - 0.14) / 0.64));
-    const ease = tRaw < 0.5
-      ? 2 * tRaw * tRaw
-      : 1 - Math.pow(-2 * tRaw + 2, 2) / 2;
+      // Interpolate a curling ribbon flying cleanly out of exitPoint -> pullEnd -> trayAnchor
+      const pts = [];
+      const steps = 12;
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const headX = lerp(anim.exitPoint.x, anim.trayAnchor.x, ease);
+        const headY = lerp(anim.exitPoint.y, anim.trayAnchor.y, ease);
+        const midX = lerp(anim.pullEnd.x, anim.trayAnchor.x, ease * 0.75);
+        const midY = lerp(anim.pullEnd.y, anim.trayAnchor.y, ease * 0.75) - Math.sin(ease * Math.PI) * 26;
+        const tailX = lerp(anim.exitPoint.x, headX, clamp(ease * 1.25 - 0.15, 0, 1));
+        const tailY = lerp(anim.exitPoint.y, headY, clamp(ease * 1.25 - 0.15, 0, 1));
+        const iu = 1 - u;
+        pts.push({
+          x: iu * iu * tailX + 2 * iu * u * midX + u * u * headX,
+          y: iu * iu * tailY + 2 * iu * u * midY + u * u * headY,
+        });
+      }
 
-    const hx = start.x + nx * nudgeLen * ease;
-    const hy = start.y + ny * nudgeLen * ease;
+      ctx.save();
+      ctx.globalAlpha = clamp(1 - Math.pow(t, 2.2), 0, 1);
+      this.strokeYarnCurve(ctx, pts, color, ROPE_VISUAL_RADIUS * 1.9, yarn, palette.isDark, 0.65);
+      ctx.restore();
+    }
+  }
+
+  /**
+   * Minimalist single-finger pull-out gesture for Tutorial Level 1 ONLY!
+   */
+  drawTutorialPullGesture(ctx, guide, nowSec) {
+    if (!guide || !guide.from || !guide.pullDirection) return;
+    const start = guide.from;
+    const nx = guide.pullDirection.x;
+    const ny = guide.pullDirection.y;
+    const pullLen = 58;
+
+    const cycle = (nowSec * 0.65) % 1;
+    const tRaw = clamp((cycle - 0.12) / 0.66, 0, 1);
+    const ease = tRaw < 0.5 ? 2 * tRaw * tRaw : 1 - Math.pow(-2 * tRaw + 2, 2) / 2;
+
+    const hx = start.x + nx * pullLen * ease;
+    const hy = start.y + ny * pullLen * ease;
     const fadeIn = Math.min(1, cycle / 0.14);
     const fadeOut = cycle > 0.8 ? Math.max(0, (1 - cycle) / 0.2) : 1;
-    const alpha = fadeIn * fadeOut;
 
     ctx.save();
-    ctx.globalAlpha = alpha;
+    ctx.globalAlpha = fadeIn * fadeOut;
 
-    // Soft press ripple at grab point
     if (cycle < 0.35) {
       const r = 10 + (cycle / 0.35) * 16;
       ctx.beginPath();
       ctx.arc(start.x, start.y, r, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(214, 99, 136, ${0.55 * (1 - cycle / 0.35)})`;
-      ctx.lineWidth = 2;
+      ctx.strokeStyle = `rgba(214, 99, 136, ${0.6 * (1 - cycle / 0.35)})`;
+      ctx.lineWidth = 2.2;
       ctx.stroke();
     }
 
-    // Gentle touch-finger halo sliding outward
     ctx.beginPath();
     ctx.arc(hx, hy, 14, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.42)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
     ctx.fill();
-    ctx.strokeStyle = 'rgba(219, 115, 145, 0.8)';
+    ctx.strokeStyle = 'rgba(219, 115, 145, 0.85)';
     ctx.lineWidth = 2;
     ctx.stroke();
 
@@ -727,307 +744,183 @@ export class BoardRenderer {
     ctx.lineWidth = 2.2;
     ctx.strokeStyle = '#D66388';
     ctx.stroke();
-
     ctx.restore();
   }
 
   /**
-   * Paid hint subtle grab-node highlight: highlights ONLY which upper rope segment to loosen
-   * (no full-board dashed arrow or answer-marking ring).
+   * Main 60fps render frame.
    */
-  drawHintNodePulse(ctx, guideMove, nowSec) {
-    if (!guideMove || !guideMove.from) return;
-    const pt = guideMove.from;
-    const pulse = (nowSec * 1.5) % 1;
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 12 + pulse * 14, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(98, 182, 159, ${0.8 * (1 - pulse)})`;
-    ctx.lineWidth = 2.6;
-    ctx.stroke();
-
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 8, 0, Math.PI * 2);
-    ctx.fillStyle = 'rgba(131, 214, 188, 0.28)';
-    ctx.fill();
-    ctx.strokeStyle = '#347C70';
-    ctx.lineWidth = 2.2;
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  drawGuideOverlay(ctx, guideMove, nowSec) {
-    if (!guideMove || !guideMove.from || !guideMove.waypoints || guideMove.waypoints.length === 0) return;
-    const start = guideMove.from;
-    const end = guideMove.waypoints[guideMove.waypoints.length - 1];
-    const mid = guideMove.waypoints.length > 1
-      ? guideMove.waypoints[0]
-      : {
-          x: (start.x + end.x) * 0.5,
-          y: (start.y + end.y) * 0.5 - 26,
-        };
-
-    const cycle = (nowSec * 0.52) % 1;
-    const tRaw = Math.max(0, Math.min(1, (cycle - 0.12) / 0.68));
-    const ease = tRaw < 0.5
-      ? 2 * tRaw * tRaw
-      : 1 - Math.pow(-2 * tRaw + 2, 2) / 2;
-
-    const u = 1 - ease;
-    const hx = u * u * start.x + 2 * u * ease * mid.x + ease * ease * end.x;
-    const hy = u * u * start.y + 2 * u * ease * mid.y + ease * ease * end.y;
-    const alpha = cycle > 0.85 ? (1 - cycle) / 0.15 : 1;
-
-    ctx.save();
-
-    ctx.beginPath();
-    ctx.moveTo(start.x, start.y);
-    ctx.quadraticCurveTo(mid.x, mid.y, end.x, end.y);
-    ctx.setLineDash([7, 6]);
-    ctx.lineDashOffset = -nowSec * 24;
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.88)';
-    ctx.lineWidth = 4.6;
-    ctx.lineCap = 'round';
-    ctx.stroke();
-
-    ctx.strokeStyle = '#D66388';
-    ctx.lineWidth = 2.6;
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    const ringPulse = (nowSec * 1.4) % 1;
-    ctx.beginPath();
-    ctx.arc(end.x, end.y, 12 + ringPulse * 10, 0, Math.PI * 2);
-    ctx.strokeStyle = `rgba(98, 182, 159, ${0.75 * (1 - ringPulse)})`;
-    ctx.lineWidth = 2.4;
-    ctx.stroke();
-
-    // Indicate the direction even when the animated hand is between cycles.
-    ctx.save();
-    ctx.translate(end.x, end.y);
-    ctx.rotate(Math.atan2(end.y - mid.y, end.x - mid.x));
-    disc(ctx, 0, 0, 11, '#FFFFFF');
-    disc(ctx, 0, 0, 9.6, '#62B69F');
-    ctx.beginPath();
-    ctx.moveTo(-1.8, -4);
-    ctx.lineTo(2.4, 0);
-    ctx.lineTo(-1.8, 4);
-    ctx.lineWidth = 2.4;
-    ctx.strokeStyle = '#FFFFFF';
-    ctx.stroke();
-    ctx.restore();
-
-    ctx.globalAlpha = alpha;
-    ctx.translate(hx, hy);
-    const radius = 12 + Math.min(1, cycle * 6) * 4;
-    disc(ctx, 0, 0, radius, '#FFFFFF72');
-    ctx.strokeStyle = '#DB7391';
-    ctx.lineWidth = 1.7;
-    ctx.stroke();
-    disc(ctx, 0, 0, 6, '#DE7797');
-    ctx.rotate(-0.38);
-    ctx.shadowColor = 'rgba(84, 45, 63, 0.21)';
-    ctx.shadowBlur = 5;
-    ctx.shadowOffsetY = 3;
-    const hand = new Path2D(
-      'M-3.7 15V3a3.7 3.7 0 0 1 7.4 0v8q3.2-3 6.4 1q4-1.7 6 2' +
-      'q6.4-1 5.1 8l-1.6 8q-1 4-5 4H4q-3 0-5.5-3L-12 19q-3-5 2-6q2-0.5 6.3 4Z'
-    );
-    ctx.fillStyle = '#FFFEFB';
-    ctx.fill(hand);
-    ctx.shadowColor = 'transparent';
-    stroke(ctx, hand, 1.9, '#715268');
-    ctx.beginPath();
-    ctx.roundRect(-0.5, 31, 20, 6, 3);
-    ctx.fillStyle = '#FFBDCF';
-    ctx.fill();
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  render(state) {
-    const {
-      ropes,
-      pegs,
-      crossings,
-      selfCrossings = [],
-      pegWrapStatus = null,
-      theme,
-      palette,
-      activeDrag,
-      guideMove,
-      showCrossingMarkers = false,
-      isBoss = false,
-      highlightPegs = false,
-      highlightLocked = false,
-      nowMs = performance.now(),
-    } = state;
-
-    const nowSec = nowMs * 0.001;
+  render({
+    board,
+    theme = 'yarn',
+    palette,
+    activeDrag = null,
+    hintPull = null,
+    tutorialGuide = null,
+    nowSec = 0,
+  }) {
     this.ensureBoardCache(theme, palette);
-
     const ctx = this.ctx;
+    const yarn = theme === 'yarn';
+
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.drawImage(this.bgCache, 0, 0);
 
-    // Transform into logical 360x480 board space + subtle cinch micro-shake
-    ctx.scale(this.scaleX * this.dpr, this.scaleY * this.dpr);
+    // Board micro-shake on snag/cinch
+    let shakeX = 0;
+    let shakeY = 0;
     if (this.shakeTimeMs > 0) {
-      const mag = (this.shakeTimeMs / 260) * this.shakeIntensity;
-      ctx.translate(Math.sin(nowMs * 0.09) * mag, Math.cos(nowMs * 0.11) * mag);
+      const amp = this.shakeIntensity * (this.shakeTimeMs / 250);
+      shakeX = (Math.random() - 0.5) * 2 * amp;
+      shakeY = (Math.random() - 0.5) * 2 * amp;
     }
 
-    // Subtle crimson/gold Boss framing aura
-    if (isBoss) {
+    ctx.scale(this.scaleX * this.dpr, this.scaleY * this.dpr);
+    ctx.translate(shakeX, shakeY);
+
+    const remainingLayers = getRemainingLayers(board);
+    const totalLayers = board.layers.length;
+
+    // 1. Shrinking central yarn ball core cushion
+    this.drawTangleCore(ctx, board, remainingLayers.length, totalLayers, palette);
+
+    // 2. Extracted yarn coils neatly resting along the bottom shelf
+    this.drawExtractedTray(ctx, board, theme, palette);
+
+    // 3. Draw every remaining wrap layer strictly from INNERMOST (0) -> OUTERMOST (L-1)!
+    //    Each upper layer naturally casts its 3D contact shadow over lower layers!
+    const winGlow = this.winAnimTime > 0 ? Math.max(0, 1 - this.winAnimTime * 0.85) : 0;
+    const baseWidth = ROPE_VISUAL_RADIUS * 2;
+
+    for (let i = 0; i < remainingLayers.length; i++) {
+      const layer = remainingLayers[i];
+      const strand = board.strands[layer.strandId];
+      const color = palette.colors[strand.colorIndex % palette.colors.length];
+      const curve = getActiveLayerCurve(layer);
+      if (!curve || curve.length < 2) continue;
+
+      const isDraggingThis = activeDrag && activeDrag.layerId === layer.id;
+      const isFlashingBlocker = this.blockerFlash && this.blockerFlash.layerId === layer.id;
+      const width = baseWidth * (layer.twoStage ? 1.15 : 1.0) * (isDraggingThis ? 1.06 : 1.0);
+      const depthShadow = 0.72 + (i / Math.max(1, remainingLayers.length)) * 0.58;
+
+      let glowColor = null;
+      if (isFlashingBlocker) {
+        glowColor = `rgba(255, 86, 86, ${0.55 * this.blockerFlash.life})`;
+      } else if (isDraggingThis && !activeDrag.wasBlocked) {
+        glowColor = rgbaHex(color, 0.34);
+      } else if (winGlow > 0) {
+        glowColor = rgbaHex('#FFDA5C', winGlow * 0.5);
+      }
+
+      this.strokeYarnCurve(ctx, curve, color, width, yarn, palette.isDark, depthShadow, glowColor);
+      this.drawLayerDetailMarker(ctx, layer, color, palette);
+    }
+
+    // 4. Draw protruding free tails & tactile pinchable free ends (线头) sorted by top layer z-order!
+    const activeStrands = [];
+    for (const strand of board.strands) {
+      if (strand.isCompletelyFree) continue;
+      const top = getTopRemainingLayerForStrand(board, strand.id);
+      if (top) activeStrands.push({ strand, top });
+    }
+    activeStrands.sort((a, b) => a.top.order - b.top.order);
+
+    for (const { strand, top } of activeStrands) {
+      const color = palette.colors[strand.colorIndex % palette.colors.length];
+      const isDragging = Boolean(activeDrag && activeDrag.strandId === strand.id);
+      const blocked = isLayerBlocked(board, top);
+
+      // Apply taut vibration jitter when snagging against an upper blocking layer!
+      let tailPts = strand.tailNodes;
+      if (strand.snagStrain > 0.05 && tailPts.length >= 2) {
+        const amp = strand.snagStrain * 2.4;
+        const vib = Math.sin(nowSec * 62) * amp;
+        tailPts = tailPts.map((p, idx) => {
+          if (idx === 0 || idx === tailPts.length - 1) return p;
+          const env = Math.sin((idx / (tailPts.length - 1)) * Math.PI);
+          return { x: p.x + vib * env, y: p.y + vib * 0.65 * env };
+        });
+      }
+
+      const tailWidth = baseWidth * (isDragging ? 1.05 : 0.96);
+      const glow = isDragging && strand.snagStrain > 0.1
+        ? `rgba(255, 77, 79, ${0.42 * strand.snagStrain})`
+        : isDragging
+          ? rgbaHex(color, 0.35)
+          : null;
+
+      this.strokeYarnCurve(ctx, tailPts, color, tailWidth, yarn, palette.isDark, isDragging ? 1.25 : 0.9, glow);
+
+      const isHinted = Boolean(hintPull && hintPull.strandId === strand.id);
+      const isTutorialTarget = Boolean(tutorialGuide && tutorialGuide.strandId === strand.id);
+
+      this.drawFreeEndTip(ctx, strand, top, color, theme, palette, {
+        isDragging,
+        isBlocked: blocked,
+        isHinted,
+        isTutorialTarget,
+        nowSec,
+      });
+    }
+
+    // 5. Slip-out unwind animations (线从环口滑出 -> 落入整理区!)
+    this.drawSlipAnimations(ctx, theme, palette);
+
+    // 6. Snag point rings & sparks right at the blocking crossing!
+    for (const sp of this.snagPulses) {
       ctx.save();
-      ctx.strokeStyle = 'rgba(217, 72, 69, 0.34)';
-      ctx.lineWidth = 4;
-      ctx.strokeRect(4, 4, BOARD_W - 8, BOARD_H - 8);
-      ctx.restore();
-    }
-
-    // 1. Draw obstacle pegs (with 3D top cap & flip-ready wrap halo)
-    const pegPulse = highlightPegs ? (nowSec * 1.3) % 1 : 0;
-    for (let i = 0; i < pegs.length; i++) {
-      const wrapInfo = pegWrapStatus && pegWrapStatus[i] ? pegWrapStatus[i] : null;
-      this.drawPeg(ctx, pegs[i], theme, palette, pegPulse, wrapInfo, nowSec);
-    }
-
-    // 2. Base pass: draw full ropes ordered by mean elevation z
-    const activeIdx = activeDrag ? activeDrag.ropeIndex : -1;
-    const drawOrder = computeRopeBaseDrawOrder(ropes, activeIdx);
-    const winGlow = this.winAnimTime > 0 ? Math.max(0, 1.1 - this.winAnimTime * 0.7) : 0;
-
-    const layers = [];
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    for (const { rope, index } of drawOrder) {
-      const dragging = index === activeIdx;
-      const highlighted = guideMove?.ropeId === rope.id || (highlightLocked && rope.locked);
-      const layer = this.ropeLayer(rope, theme, palette, dragging, activeIdx >= 0 && !dragging);
-      layers[index] = layer;
-      this.drawRope(ctx, layer, palette, dragging, highlighted, nowSec, winGlow);
-    }
-
-    // 3. Paint the local bridges in elevation order (inter-rope crossings + same-rope self-loops).
-    const overPassPlan = buildOverPassPlan(ropes, crossings, activeIdx);
-    this.lastOverPassCount = overPassPlan.length;
-    const selfOverPlan = selfCrossings.length > 0 ? buildOverPassPlan(ropes, selfCrossings, activeIdx) : [];
-    this.lastSelfOverPassCount = selfOverPlan.length;
-    const combinedPlan = selfOverPlan.length > 0
-      ? [...overPassPlan, ...selfOverPlan].sort((a, b) => a.drawOrderRank - b.drawOrderRank)
-      : overPassPlan;
-    for (const patch of combinedPlan) {
-      this.drawCrossingOverBridge(ctx, patch, layers[patch.overRopeIndex], palette.isDark);
-    }
-
-    // 4. Draw endpoints (3.5mm jacks or wooden pins) cleanly on top
-    for (let i = 0; i < ropes.length; i++) {
-      const r = ropes[i];
-      const color = palette.colors[r.colorIndex % palette.colors.length];
-      this.drawEndpoint(ctx, r.nodes[0], r.nodes[1], color, theme, palette, r.locked);
-      this.drawEndpoint(
-        ctx,
-        r.nodes[r.nodes.length - 1],
-        r.nodes[r.nodes.length - 2],
-        color,
-        theme,
-        palette,
-        r.locked
-      );
-    }
-
-    // 5. Crossing marker rings are intentionally disabled on ALL levels (no answer-spoiling circles!)
-
-    // 6. Cinch / Dead-Knot stress pulse rings + peg flip rings
-    for (let i = 0; i < this.cinchPulses.length; i++) {
-      const cp = this.cinchPulses[i];
-      const rad = 14 + (1 - cp.life) * (cp.severe ? 34 : 24);
-      ctx.save();
+      const r = 9 + (1 - sp.life) * (sp.severe ? 26 : 16);
       ctx.beginPath();
-      ctx.arc(cp.x, cp.y, rad, 0, Math.PI * 2);
-      ctx.strokeStyle = cp.isFlip
-        ? `rgba(44, 165, 141, ${cp.life * 0.88})`
-        : cp.severe
-          ? `rgba(232, 65, 65, ${cp.life * 0.85})`
-          : `rgba(232, 155, 45, ${cp.life * 0.72})`;
-      ctx.lineWidth = cp.severe ? 3.2 : 2.4;
+      ctx.arc(sp.x, sp.y, r, 0, Math.PI * 2);
+      ctx.strokeStyle = sp.severe
+        ? `rgba(255, 77, 79, ${sp.life * 0.92})`
+        : `rgba(232, 125, 45, ${sp.life * 0.85})`;
+      ctx.lineWidth = sp.severe ? 3.2 : 2.3;
+      ctx.stroke();
+
+      // Tiny crisp X mark at exact snag contact point
+      ctx.strokeStyle = `rgba(255, 68, 74, ${sp.life})`;
+      ctx.lineWidth = 2.2;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sp.x - 4.5, sp.y - 4.5);
+      ctx.lineTo(sp.x + 4.5, sp.y + 4.5);
+      ctx.moveTo(sp.x + 4.5, sp.y - 4.5);
+      ctx.lineTo(sp.x - 4.5, sp.y + 4.5);
       ctx.stroke();
       ctx.restore();
     }
 
-    // 6b. Over/under blocked contact sparks
-    for (let i = 0; i < this.blockSparks.length; i++) {
-      const bs = this.blockSparks[i];
-      const rad = 7 + (1 - bs.life) * 16;
-      ctx.save();
-      ctx.beginPath();
-      ctx.arc(bs.x, bs.y, rad, 0, Math.PI * 2);
-      ctx.strokeStyle = `rgba(232, 93, 90, ${bs.life * 0.9})`;
-      ctx.lineWidth = 2.4;
-      ctx.stroke();
-      ctx.restore();
+    // 7. Tutorial Level 1 single minimalist pull gesture
+    if (tutorialGuide) {
+      this.drawTutorialPullGesture(ctx, tutorialGuide, nowSec);
     }
 
-    // 7. Active finger grab halo
-    if (activeDrag && activeDrag.ropeIndex >= 0) {
-      const r = ropes[activeDrag.ropeIndex];
-      const pt = r.nodes[activeDrag.nodeIndex];
-      if (pt) {
-        const color = palette.colors[r.colorIndex % palette.colors.length];
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(pt.x, pt.y, 17, 0, Math.PI * 2);
-        ctx.fillStyle = rgbaHex(color, 0.18);
-        ctx.fill();
-        ctx.strokeStyle = rgbaHex(color, 0.75);
-        ctx.lineWidth = 2.2;
-        ctx.stroke();
-        ctx.restore();
-      }
-    }
-
-    // 8. Minimalist Level-1 gesture OR paid-hint upper-rope pulse (no arrows / no answer rings)
-    if (guideMove) {
-      if (guideMove.kind === 'tutorial_gesture') {
-        this.drawMinimalSwipeGesture(ctx, guideMove, nowSec);
-      } else {
-        this.drawHintNodePulse(ctx, guideMove, nowSec);
-      }
-    }
-
-    // 9. Sparkle particles
-    for (let i = 0; i < this.particles.length; i++) {
-      const p = this.particles[i];
+    // 8. Sparkles, floating texts & win confetti
+    for (const p of this.particles) {
       ctx.save();
       ctx.globalAlpha = Math.max(0, p.life);
-      ctx.fillStyle = p.color;
-      ctx.beginPath();
-      ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI * 2);
-      ctx.fill();
+      disc(ctx, p.x, p.y, p.size * p.life, p.color);
       ctx.restore();
     }
 
-    // 10. Floating score / combo / cinch callouts
-    for (let i = 0; i < this.floatingTexts.length; i++) {
-      const ft = this.floatingTexts[i];
+    for (const ft of this.floatingTexts) {
       ctx.save();
-      ctx.globalAlpha = Math.min(1, ft.life * 1.4);
+      ctx.globalAlpha = Math.min(1, ft.life * 1.35);
       ctx.font = '800 13px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
       ctx.textAlign = 'center';
-      ctx.lineWidth = 3.5;
-      ctx.strokeStyle = palette.isDark ? 'rgba(15, 18, 28, 0.9)' : 'rgba(255, 255, 255, 0.92)';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 3.6;
+      ctx.strokeStyle = palette.isDark ? 'rgba(18, 22, 34, 0.9)' : 'rgba(255, 255, 255, 0.94)';
       ctx.strokeText(ft.text, ft.x, ft.y);
       ctx.fillStyle = ft.color;
       ctx.fillText(ft.text, ft.x, ft.y);
       ctx.restore();
     }
 
-    // 11. Victory confetti
-    for (let i = 0; i < this.confetti.length; i++) {
-      const c = this.confetti[i];
+    for (const c of this.confetti) {
       ctx.save();
       ctx.globalAlpha = Math.max(0, c.life);
       ctx.translate(c.x, c.y);

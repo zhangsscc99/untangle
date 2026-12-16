@@ -57,7 +57,7 @@ export function createDefaultSave() {
       noHintThreeStars: 0,
       knotRecoveries: 0,
     },
-    theme: 'earbud',
+    theme: 'yarn',
     palette: PALETTES[0].id,
     soundEnabled: true,
     rewardGateMode: REVIVE_CONFIG.rewardGateDefaultMode,

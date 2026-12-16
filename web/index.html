@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#FFF5EF" />
   <link rel="icon" href="data:," />
-  <title>解线 Untangle — 立体编织解结与多模式挑战</title>
+  <title>解线 Untangle — 抽线解结毛线团</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -28,7 +28,7 @@
               <circle cx="11" cy="11" r="8.5" fill="#FBCADB"/><path d="M3 9q9 0 13 9M3 13q6 0 9 6M5 5q10 1 14 10M10 6l4-3m0 5 4-3M11 19q9 5 11 0"/>
             </svg>
           </span>
-          <span id="theme-label">耳机线</span>
+          <span id="theme-label">毛线</span>
         </button>
         <button id="btn-palette" class="icon-btn" type="button" data-testid="btn-palette" title="外观配色" aria-label="外观配色">
           <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
@@ -80,20 +80,12 @@
     <!-- Live Status Ribbon -->
     <section class="status-bar">
       <div class="stat-group">
-        <div class="stat-pill stat-crossings" id="stat-crossings-pill">
+        <div class="stat-pill stat-crossings" id="stat-layers-pill">
           <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M2 6c10 0 10 12 20 12M2 18q4 0 7-3m6-6q3-3 7-3"/>
+            <circle cx="12" cy="12" r="8"/><path d="M5 10c5-3 9 3 14 0M6 15c4-2 8 2 12 0"/>
           </svg>
-          <span class="stat-label">交叉</span>
-          <strong id="crossing-count" class="stat-value" data-testid="crossing-count">2</strong>
-        </div>
-        <div class="stat-pill stat-wraps hidden" id="stat-wraps-pill" data-testid="stat-wraps-pill">
-          <span class="stat-label">绕钉</span>
-          <strong id="wraps-count" class="stat-value" data-testid="wraps-count">0</strong>
-        </div>
-        <div class="stat-pill stat-self hidden" id="stat-self-pill" data-testid="stat-self-pill">
-          <span class="stat-label">自环</span>
-          <strong id="self-count" class="stat-value" data-testid="self-count">0</strong>
+          <span class="stat-label">缠层</span>
+          <strong id="layers-count" class="stat-value" data-testid="layers-count">2</strong>
         </div>
         <div class="stat-pill" id="stat-moves-pill">
           <svg class="glyph" viewBox="0 0 24 24" aria-hidden="true">
@@ -140,16 +132,16 @@
     <div id="zen-bar" class="zen-bar hidden" data-testid="zen-bar">
       <span class="zen-bar-label">禅意难度</span>
       <div class="zen-chips">
-        <button type="button" class="zen-chip" data-zen-tier="calm">轻柔 3绳</button>
-        <button type="button" class="zen-chip active" data-zen-tier="flow">沉浸 5绳</button>
-        <button type="button" class="zen-chip" data-zen-tier="deep">冥想 6绳</button>
+        <button type="button" class="zen-chip" data-zen-tier="calm">轻柔 5层</button>
+        <button type="button" class="zen-chip active" data-zen-tier="flow">沉浸 10层</button>
+        <button type="button" class="zen-chip" data-zen-tier="deep">冥想 14层</button>
       </div>
     </div>
 
     <!-- Coach-mark tip (Tutorial & First-Mechanic intro only) -->
     <div id="mechanic-tip" class="mechanic-tip hidden" data-testid="mechanic-tip">
       <span id="mechanic-tip-tag" class="tip-tag">教学</span>
-      <span id="mechanic-tip-text" class="tip-text">按住彩色绳身向箭头方向拖动，交叉归零即可过关！</span>
+      <span id="mechanic-tip-text" class="tip-text">捏住外层发光线头往外抽，一层层解开毛线团。</span>
     </div>
 
     <!-- Main Tactile Board -->
@@ -197,7 +189,7 @@
           <div class="result-card fail-card">
             <div class="result-eyebrow" id="fail-eyebrow" data-testid="fail-eyebrow">步数用完</div>
             <h2 class="result-title" id="fail-title" data-testid="fail-title">过关失败</h2>
-            <p class="result-sub" id="fail-desc" data-testid="fail-desc">还差 2 处交叉，盘面已锁定。</p>
+            <p class="result-sub" id="fail-desc" data-testid="fail-desc">还差 2 层缠绕，盘面已锁定。</p>
             <div class="result-metrics hidden" id="fail-rush-metrics">
               <div class="metric-item">
                 <span class="metric-label">总得分</span>
@@ -311,15 +303,15 @@
         </div>
 
         <div class="theme-switcher">
-          <button id="pick-earbud" class="theme-card active" type="button" data-theme="earbud">
-            <span class="theme-card-icon">🎧</span>
-            <strong>耳机线</strong>
-            <small>顺滑硅胶与金属插孔</small>
-          </button>
-          <button id="pick-yarn" class="theme-card" type="button" data-theme="yarn">
+          <button id="pick-yarn" class="theme-card active" type="button" data-theme="yarn">
             <span class="theme-card-icon">🧶</span>
             <strong>毛线</strong>
-            <small>温润捻纺与原木手钉</small>
+            <small>温润捻纺毛线团与绒球线头</small>
+          </button>
+          <button id="pick-earbud" class="theme-card" type="button" data-theme="earbud">
+            <span class="theme-card-icon">🎧</span>
+            <strong>耳机线</strong>
+            <small>顺滑硅胶耳机线与金属插头</small>
           </button>
         </div>
 

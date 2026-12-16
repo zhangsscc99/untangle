@@ -65,43 +65,71 @@ export class SoundEngine {
     osc.stop(now + 0.07);
   }
 
-  playUncross(remainingCrossings, combo = 1) {
+  playUnwindSlip(remainingLayers, combo = 1, theme = 'yarn') {
     const ctx = this.ensureContext();
     if (!ctx) return;
     const now = ctx.currentTime;
-    // Higher pitch as crossings approach 0 AND subtle harmonic lift on combo!
+
+    // 1. Soft tactile sliding whoosh (yarn gliding out of the ring mouth!)
+    const bufLen = Math.floor(ctx.sampleRate * 0.14);
+    const buffer = ctx.createBuffer(1, bufLen, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      const env = Math.sin((i / bufLen) * Math.PI);
+      data[i] = (Math.random() * 2 - 1) * env * 0.25;
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buffer;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(theme === 'yarn' ? 950 : 1450, now);
+    bp.frequency.exponentialRampToValueAtTime(theme === 'yarn' ? 1950 : 2800, now + 0.13);
+    bp.Q.value = 2.1;
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.001, now);
+    ng.gain.linearRampToValueAtTime(0.085, now + 0.025);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    noise.connect(bp);
+    bp.connect(ng);
+    ng.connect(ctx.destination);
+    noise.start(now);
+
+    // 2. Crisp rising release chime as remaining layers shrink toward 0!
     const scale = [523.25, 587.33, 659.25, 783.99, 880.0, 987.77, 1046.5];
-    const idx = Math.max(0, Math.min(scale.length - 1, scale.length - 1 - Math.min(remainingCrossings, 6)));
+    const idx = Math.max(0, Math.min(scale.length - 1, scale.length - 1 - Math.min(remainingLayers, 6)));
     const comboBoost = 1 + Math.min(5, Math.max(0, combo - 1)) * 0.045;
     const freq = scale[idx] * comboBoost;
 
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(freq * 1.035, now + 0.14);
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.085, now + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+    osc.type = theme === 'yarn' ? 'triangle' : 'sine';
+    osc.frequency.setValueAtTime(freq * 0.92, now + 0.03);
+    osc.frequency.exponentialRampToValueAtTime(freq * 1.04, now + 0.17);
+    gain.gain.setValueAtTime(0.001, now + 0.03);
+    gain.gain.linearRampToValueAtTime(0.085, now + 0.045);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
     osc.connect(gain);
     gain.connect(ctx.destination);
-    osc.start(now);
-    osc.stop(now + 0.2);
+    osc.start(now + 0.03);
+    osc.stop(now + 0.22);
 
-    // Subtle harmonic overtone when combo >= 2
     if (combo >= 2) {
       const over = ctx.createOscillator();
       const og = ctx.createGain();
-      over.type = 'triangle';
-      over.frequency.setValueAtTime(freq * 1.5, now + 0.02);
-      og.gain.setValueAtTime(0.001, now + 0.02);
-      og.gain.linearRampToValueAtTime(0.038, now + 0.04);
-      og.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      over.type = 'sine';
+      over.frequency.setValueAtTime(freq * 1.5, now + 0.05);
+      og.gain.setValueAtTime(0.001, now + 0.05);
+      og.gain.linearRampToValueAtTime(0.04, now + 0.07);
+      og.gain.exponentialRampToValueAtTime(0.001, now + 0.21);
       over.connect(og);
       og.connect(ctx.destination);
-      over.start(now + 0.02);
-      over.stop(now + 0.19);
+      over.start(now + 0.05);
+      over.stop(now + 0.22);
     }
+  }
+
+  playUncross(remainingCrossings, combo = 1) {
+    this.playUnwindSlip(remainingCrossings, combo, 'yarn');
   }
 
   playComboChime(combo) {
