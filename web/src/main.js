@@ -8,6 +8,8 @@ import {
   CHAPTERS,
   MECHANIC_INFO,
   WRAP_KINDS,
+  TANGLE_TYPES,
+  TWIST_INFO,
   ACHIEVEMENTS,
   HINT_CONFIG,
   REVIVE_CONFIG,
@@ -18,11 +20,15 @@ import {
   createBoardState,
   evaluateBoardState,
   hitTestFreeEnds,
+  hitTestInteractables,
   beginPull,
   updatePull,
   endPull,
+  stepBoardSpin,
   getTopRemainingLayerForStrand,
   isLayerBlocked,
+  isLayerBuried,
+  getBlockReason,
   getRecommendedNextPull,
 } from './unwind.js';
 import {
@@ -191,6 +197,7 @@ const state = {
   hasUnwoundOnce: false,
   lastSnagged: false,
   lastCinched: false,
+  lastEvent: null,
   lastSnagAudioMs: 0,
   lastSnagToastMs: 0,
   bootLoadMs: 0,
@@ -332,11 +339,16 @@ function updateHeaderAndTip() {
     dom.nextBtnLabel.textContent = '经典';
   }
 
-  // Concise 1-sentence tip ONLY on Level 1 tutorial or first-appearance mechanic levels
+  // Show concise 1-line tip: MECHANIC_INFO on tutorial / newMechanic intro, TWIST_INFO on every other level!
   if (state.modeId === 'classic' && lv.newMechanic && MECHANIC_INFO[lv.newMechanic]) {
     const info = MECHANIC_INFO[lv.newMechanic];
     dom.mechanicTipTag.textContent = lv.id === 1 ? '教学' : info.label;
     dom.mechanicTipText.textContent = info.tip;
+    dom.mechanicTip.classList.remove('hidden');
+  } else if (lv.newTwist && TWIST_INFO[lv.newTwist]) {
+    const tw = TWIST_INFO[lv.newTwist];
+    dom.mechanicTipTag.textContent = tw.badge;
+    dom.mechanicTipText.textContent = tw.tip;
     dom.mechanicTip.classList.remove('hidden');
   } else {
     dom.mechanicTip.classList.add('hidden');
@@ -493,6 +505,7 @@ function loadModeBoard(modeId, options = {}) {
   state.hasUnwoundOnce = false;
   state.lastSnagged = false;
   state.lastCinched = false;
+  state.lastEvent = null;
   state.hintPull = null;
   state.hintUntilMs = 0;
   state.startTimeMs = performance.now();
@@ -700,6 +713,7 @@ function handleFail(reason) {
   }
 
   const isTimeout = reason === 'timeout';
+  const isCinchViolated = reason === 'cinch_violated';
   if (state.modeId === 'time_rush') {
     dom.failEyebrow.textContent = '⏱ 冲刺结束';
     dom.failTitle.textContent = `得分 ${s.score}`;
@@ -710,9 +724,11 @@ function handleFail(reason) {
     dom.failRushBest.textContent = String(save.timeRushBest.highScore);
   } else {
     dom.failRushMetrics.classList.add('hidden');
-    dom.failEyebrow.textContent = isTimeout ? '⏱ 超时未解' : '步数用完';
+    dom.failEyebrow.textContent = isTimeout ? '⏱ 超时未解' : isCinchViolated ? '零收紧失误' : '步数用完';
     dom.failTitle.textContent = '过关失败';
-    dom.failDesc.textContent = `还差 ${ev.remainingLayers} 层缠绕，盘面已锁定。`;
+    dom.failDesc.textContent = isCinchViolated
+      ? `本关要求零卡点勒紧！还差 ${ev.remainingLayers} 层缠绕。`
+      : `还差 ${ev.remainingLayers} 层缠绕，盘面已锁定。`;
   }
 
   refreshFailReviveUI();
@@ -764,30 +780,49 @@ function settleUnwindMove(unwoundResult) {
   const layersBefore = state.evalInfo.remainingLayers;
   state.evalInfo = evaluateBoardState(state.board);
   const layersAfter = state.evalInfo.remainingLayers;
+  const isHalf = Boolean(unwoundResult.halfUnwound);
 
   const outcome = applyPullResult(s, {
     layersBefore,
     layersAfter,
-    unwound: true,
+    unwound: !isHalf,
+    halfUnwound: isHalf,
     snagged: false,
     cinched: false,
     isCleared: state.evalInfo.isCleared,
+    goalType: state.evalInfo.goalType,
   });
 
   state.hasUnwoundOnce = true;
   state.lastSnagged = false;
   state.lastCinched = false;
+  state.lastEvent = unwoundResult.event || (isHalf ? 'half_unwound' : 'unwound');
   state.hintPull = null;
   state.hintUntilMs = 0;
 
-  if (unwoundResult.slipAnim) {
+  if (isHalf) {
+    const ep = unwoundResult.exitPoint || { x: BOARD_W * 0.5, y: BOARD_H * 0.44 };
+    renderer.spawnFloatingText(ep.x, ep.y - 16, '松开一半！再抽一次', '#7C3AED');
+    showBoardToast('厚圈已松动一半，再抽一次彻底滑出！', 1400);
+  } else if (unwoundResult.slipAnim) {
     renderer.addSlipAnimation(unwoundResult.slipAnim);
+    if (Array.isArray(unwoundResult.extraSlipAnims)) {
+      for (const extra of unwoundResult.extraSlipAnims) {
+        renderer.addSlipAnimation(extra);
+      }
+    }
     const ep = unwoundResult.slipAnim.exitPoint;
-    const label = outcome.combo >= 3
-      ? `连抽 x${outcome.combo}!`
-      : layersAfter === 0
-        ? '全解!'
-        : '退绕!';
+    const label = unwoundResult.twinReleased
+      ? '双股联解!'
+      : unwoundResult.action === 'thread_back'
+        ? '回穿脱环!'
+        : unwoundResult.action === 'pull_bight'
+          ? '活结弹开!'
+          : outcome.combo >= 3
+            ? `连抽 x${outcome.combo}!`
+            : state.evalInfo.isCleared
+              ? '全解!'
+              : '退绕!';
     renderer.spawnFloatingText(ep.x, ep.y - 16, label, '#2CA58D');
   }
 
@@ -808,6 +843,18 @@ function settleUnwindMove(unwoundResult) {
   }
 }
 
+const SNAG_MESSAGES = {
+  twist_tighten: { float: '麻花越拧越紧!', toast: '拧麻花不能连抽同一股！请交替抽另一股线头！' },
+  thread_jam: { float: '环内有穿线!', toast: '圆环里还穿着线！先把穿环线反向穿回洞口！' },
+  wrong_action_thread: { float: '请反向回穿!', toast: '线穿在洞口里，往外拉会卡死！请拖回洞口反向穿出！' },
+  choke_snag: { float: '被活结勒死!', toast: '这根线被活结套扣勒住了！先抽开打结那根的凸出弯环！' },
+  hitch_tighten: { float: '拉错线尾了!', toast: '拉活结线尾会越拉越死！请捏住凸出的弯环耳往外抽！' },
+  choke_trap_triggered: { float: '牵连勒紧!', toast: '先抽这根会勒紧内层邻线！请先抽出内层安全线！' },
+  braid_jam: { float: '辫芯被锁!', toast: '三股辫须先解左右两侧编股，再抽中央锁芯！' },
+  forbidden_color: { float: '禁碰警戒色!', toast: '请先解完目标指定色线，暂不可触碰警戒色线！' },
+  side_blocked: { float: '该侧被挡!', toast: '受侧挡栏限制，请朝开放方向一侧顺势抽出！' },
+};
+
 function settleSnagCinch(snagResult) {
   const s = state.session;
   const layersBefore = state.evalInfo.remainingLayers;
@@ -821,24 +868,29 @@ function settleSnagCinch(snagResult) {
     snagged: true,
     cinched: true,
     isCleared: false,
+    goalType: state.evalInfo.goalType,
   });
 
   state.lastSnagged = true;
   state.lastCinched = true;
+  state.lastEvent = snagResult.blockEvent || snagResult.event || 'snag_cinch';
   sound.playTighten(s.penaltyEnabled);
 
   const sp = snagResult.snagPoint || { x: BOARD_W * 0.5, y: BOARD_H * 0.44 };
   renderer.triggerSnagFeedback(sp.x, sp.y, snagResult.blockerLayerId, true);
 
+  const customMsg = SNAG_MESSAGES[snagResult.blockEvent];
   if (s.penaltyEnabled) {
-    const label = outcome.timePenaltySec > 0
-      ? `卡住收紧! -${outcome.timePenaltySec}s`
-      : '卡住收紧! +1步';
+    const label = customMsg
+      ? `${customMsg.float}${outcome.timePenaltySec > 0 ? ` -${outcome.timePenaltySec}s` : ' +1步'}`
+      : outcome.timePenaltySec > 0
+        ? `卡住收紧! -${outcome.timePenaltySec}s`
+        : '卡住收紧! +1步';
     renderer.spawnFloatingText(sp.x, sp.y - 14, label, '#D9434F');
-    showBoardToast('被上层压住还硬拉，毛线在卡点勒紧受罚！', 1700);
+    showBoardToast(customMsg ? customMsg.toast : '被上层压住还硬拉，毛线在卡点勒紧受罚！', 1750);
   } else {
-    renderer.spawnFloatingText(sp.x, sp.y - 14, '被压住了!', '#D97706');
-    showBoardToast('这根线被上层压住了，先抽压在最上面的线头！', 1700);
+    renderer.spawnFloatingText(sp.x, sp.y - 14, customMsg ? customMsg.float : '被压住了!', '#D97706');
+    showBoardToast(customMsg ? customMsg.toast : '这根线被上层压住了，先抽压在最上面的线头！', 1750);
   }
 
   updateStatsUI();
@@ -849,24 +901,46 @@ function settleSnagCinch(snagResult) {
 }
 
 // =========================================================================
-// Pointer Input: Strictly Pinch & Pull Visible Free Ends (线头)
+// Pointer Input: Pinch & Pull Visible Free Ends, Hitch Bights, & Thread-Back
 // =========================================================================
 function onPointerDown(ev) {
   if (!state.session || state.session.status !== 'playing' || isBoardLocked()) return;
   if (state.pointerId !== null) return;
 
   const pt = renderer.screenToBoard(ev.clientX, ev.clientY);
-  const hit = hitTestFreeEnds(state.board, pt.x, pt.y);
+  const hit = hitTestInteractables(state.board, pt.x, pt.y);
 
   if (!hit) {
-    // Player touched the tangled core body instead of a visible free end -> guide them!
+    // Player touched the tangled core body instead of a visible free end or bight -> guide them!
     renderer.pulseAllFreeEnds();
     sound.playBlocked();
-    showBoardToast('请捏住外露的发光线头往外抽！', 1400);
+    showBoardToast('请捏住外露的发光线头或活结弯环操作！', 1400);
     return;
   }
 
-  const drag = beginPull(state.board, hit.strandId, pt.x, pt.y);
+  if (hit.targetKind === 'decoy') {
+    const dec = state.board.decoyEnds?.find((d) => d.id === hit.decoyId);
+    if (dec) dec.wobbleMs = 360;
+    state.lastSnagged = true;
+    state.lastEvent = 'decoy_slip';
+    sound.playBlocked();
+    renderer.spawnFloatingText(hit.pos.x, hit.pos.y - 14, '假线头!', '#D97706');
+    showBoardToast('这是回折假线头！请认准发光真线头或活结弯环！', 1550);
+    return;
+  }
+
+  if (hit.targetKind === 'buried_end') {
+    state.lastSnagged = true;
+    state.lastEvent = 'buried_end';
+    sound.playBlocked();
+    renderer.triggerSnagFeedback(hit.pos.x, hit.pos.y, hit.blockerLayerId, false);
+    renderer.spawnFloatingText(hit.pos.x, hit.pos.y - 14, '线头被埋!', '#D97706');
+    showBoardToast('线头被压埋在圈下捏不到！先抽开压住它的上层！', 1600);
+    return;
+  }
+
+  const grabKind = hit.targetKind === 'bight' ? 'bight' : 'free_end';
+  const drag = beginPull(state.board, hit.strandId, pt.x, pt.y, grabKind);
   if (!drag) return;
 
   state.activeDrag = drag;
@@ -886,7 +960,7 @@ function onPointerMove(ev) {
   const pt = renderer.screenToBoard(ev.clientX, ev.clientY);
   const res = updatePull(state.board, state.activeDrag, pt.x, pt.y);
 
-  if (res.event === 'unwound') {
+  if (res.event === 'unwound' || res.event === 'half_unwound') {
     state.activeDrag = null;
     state.pointerId = null;
     settleUnwindMove(res);
@@ -898,39 +972,32 @@ function onPointerMove(ev) {
     return;
   }
 
-  if (res.event === 'snagged') {
+  if (res.snagged) {
     state.lastSnagged = true;
+    state.lastEvent = res.event;
     const now = performance.now();
     if (res.snagPoint) {
-      renderer.triggerSnagFeedback(res.snagPoint.x, res.snagPoint.y, res.blockerLayerId, false);
+      renderer.triggerSnagFeedback(res.snagPoint.x, res.snagPoint.y, res.blockerLayerId || null, false);
     }
     if (now - state.lastSnagAudioMs > 260) {
       sound.playBlocked();
       state.lastSnagAudioMs = now;
     }
     if (now - state.lastSnagToastMs > 1600) {
-      showBoardToast('被上层毛线压住卡住了！先抽压在上面的线头', 1500);
+      const msg = SNAG_MESSAGES[res.event];
+      showBoardToast(
+        msg
+          ? msg.toast
+          : res.event === 'wrong_direction'
+            ? '环口带方向限制！请顺着箭头切线方向往外抽'
+            : '被上层毛线压住卡住了！先抽压在上面的线头',
+        1550
+      );
       state.lastSnagToastMs = now;
     }
     state.session.knotState = 'snagged';
     updateStatsUI();
     return;
-  }
-
-  if (res.event === 'wrong_direction') {
-    state.lastSnagged = true;
-    const now = performance.now();
-    if (res.snagPoint) {
-      renderer.triggerSnagFeedback(res.snagPoint.x, res.snagPoint.y, null, false);
-    }
-    if (now - state.lastSnagAudioMs > 280) {
-      sound.playBlocked();
-      state.lastSnagAudioMs = now;
-    }
-    if (now - state.lastSnagToastMs > 1600) {
-      showBoardToast('环口带方向限制！请顺着箭头切线方向往外抽', 1500);
-      state.lastSnagToastMs = now;
-    }
   }
 }
 
@@ -941,7 +1008,7 @@ function onPointerUp(ev) {
   state.pointerId = null;
 
   const res = endPull(state.board, drag);
-  if (res.event === 'unwound') {
+  if (res.event === 'unwound' || res.event === 'half_unwound') {
     settleUnwindMove(res);
   } else {
     sound.playDrop();
@@ -997,7 +1064,8 @@ function renderLevelsSheet() {
         const isCurrent = state.modeId === 'classic' && state.level && state.level.id === id;
         btn.className = `lv-cell${st > 0 ? ' cleared' : ''}${isCurrent ? ' current' : ''}`;
         btn.innerHTML = `<span class="lv-num">${id}</span><span class="lv-stars">${'★'.repeat(st)}${'☆'.repeat(3 - st)}</span>`;
-        btn.title = `${spec.name} (${spec.strandCount}股 ${spec.layerCount}层)`;
+        const twName = TWIST_INFO[spec.newTwist]?.name || '';
+        btn.title = `${spec.name} (${spec.strandCount}股 ${spec.layerCount}层${twName ? ` · ${twName}` : ''})`;
         btn.addEventListener('click', () => {
           dom.levelsModal.classList.add('hidden');
           loadModeBoard('classic', { levelId: id });
@@ -1136,8 +1204,13 @@ function handleHintClick() {
   if (rec) {
     state.hintPull = rec;
     state.hintUntilMs = nowMs + HINT_CONFIG.durationMs;
+    const actionLabel = rec.action === 'pull_bight'
+      ? '已高亮可抽的活结弯环耳！'
+      : rec.action === 'thread_back'
+        ? '已高亮穿环线头，请反向拖回洞口！'
+        : '已高亮当前最佳可抽线头！';
     showBoardToast(
-      res.isFree ? '已高亮当前压在最外层的可抽线头！' : '已高亮最外层可抽线头（本关星级封顶 2★）',
+      res.isFree ? actionLabel : `${actionLabel}（本关星级封顶 2★）`,
       1800
     );
   }
@@ -1153,6 +1226,7 @@ function handleReviveClick() {
   });
   save = res.save;
   if (res.action === 'revived_free') {
+    if (state.board) state.board.cinchViolated = false;
     dom.failOverlay.classList.add('hidden');
     dom.app.dataset.state = 'playing';
     syncBoardLockUI();
@@ -1287,6 +1361,7 @@ function wireEvents() {
     });
     save = res.save;
     if (res.ok && res.granted) {
+      if (state.board) state.board.cinchViolated = false;
       dom.rewardGateOverlay.classList.add('hidden');
       dom.failOverlay.classList.add('hidden');
       dom.app.dataset.state = 'playing';
@@ -1339,6 +1414,9 @@ function tick(nowMs) {
   }
 
   renderer.updateEffects(dt);
+  if (state.board) {
+    stepBoardSpin(state.board, dtSec);
+  }
 
   if (state.board) {
     renderer.render({
@@ -1365,6 +1443,7 @@ function exposeBridge() {
       const strands = state.board
         ? state.board.strands.map((s) => {
             const top = getTopRemainingLayerForStrand(state.board, s.id);
+            const blockInfo = top ? getBlockReason(state.board, top) : null;
             return {
               id: s.id,
               colorIndex: s.colorIndex,
@@ -1376,6 +1455,12 @@ function exposeBridge() {
               isCompletelyFree: s.isCompletelyFree,
               topLayerId: top ? top.id : null,
               blocked: top ? isLayerBlocked(state.board, top) : false,
+              buried: top ? isLayerBuried(state.board, top) : false,
+              blockReason: blockInfo ? blockInfo.reason : null,
+              requiredAction: top ? top.requiredAction : null,
+              bightPoint: top && top.bightPoint ? { ...top.bightPoint } : null,
+              bightPullDir: top && top.bightPullDir ? { ...top.bightPullDir } : null,
+              eyeletCenter: top && top.eyeletCenter ? { ...top.eyeletCenter } : null,
               pullDirection: top ? { ...top.pullDirection } : null,
               twoStage: top ? Boolean(top.twoStage) : false,
             };
@@ -1387,19 +1472,34 @@ function exposeBridge() {
             strandId: l.strandId,
             order: l.order,
             kind: l.kind,
+            requiredAction: l.requiredAction,
             unwound: l.unwound,
             pinnedBy: [...l.pinnedBy],
+            buriedBy: [...(l.buriedBy || [])],
+            chokedBy: [...(l.chokedBy || [])],
+            threadedBy: [...(l.threadedBy || [])],
+            braidLockedBy: [...(l.braidLockedBy || [])],
             pullProgress: l.pullProgress,
             exitPoint: { ...l.exitPoint },
             pullDirection: { ...l.pullDirection },
             snagPoint: { ...l.snagPoint },
+            bightPoint: l.bightPoint ? { ...l.bightPoint } : null,
+            eyeletCenter: l.eyeletCenter ? { ...l.eyeletCenter } : null,
           }))
         : [];
 
       return {
         modeId: state.modeId,
         levelId: state.level ? state.level.id : null,
+        tangleType: state.level ? state.level.tangleType : null,
         wrapKind: state.level ? state.level.wrapKind : null,
+        newTwist: state.level ? state.level.newTwist : null,
+        goal: state.board ? state.board.goal : null,
+        sideConstraint: state.board ? state.board.sideConstraint : null,
+        coreSpinAngle: state.board ? state.board.coreSpinAngle : 0,
+        pegs: state.board ? state.board.pegs.map((p) => ({ ...p })) : [],
+        chokeTraps: state.board ? state.board.chokeTraps.map((t) => ({ ...t })) : [],
+        decoyEnds: state.board ? state.board.decoyEnds.map((d) => ({ ...d, pos: { ...d.pos } })) : [],
         theme: save.theme,
         palette: save.palette,
         status: state.session ? state.session.status : null,
@@ -1416,6 +1516,7 @@ function exposeBridge() {
         revivesUsed: state.session ? state.session.revivesUsed : 0,
         lastSnagged: state.lastSnagged,
         lastCinched: state.lastCinched,
+        lastEvent: state.lastEvent,
         remainingLayers: ev ? ev.remainingLayers : 0,
         totalLayers: ev ? ev.totalLayers : 0,
         unwoundLayers: ev ? ev.unwoundLayers : 0,
@@ -1423,6 +1524,7 @@ function exposeBridge() {
         lengthConserved: ev ? ev.lengthConserved : true,
         tailGeometricCrossings: ev ? ev.tailGeometricCrossings : 0,
         solutionOrder: state.level ? [...state.level.solutionOrder] : [],
+        solutionSteps: state.level ? state.level.solutionSteps.map((s) => ({ ...s })) : [],
         recommendedPull: state.board ? getRecommendedNextPull(state.board) : null,
         strands,
         layers,

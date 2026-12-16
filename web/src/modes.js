@@ -13,7 +13,7 @@ import {
 export function computeStarRating(level, moves, elapsedMs, hintsUsed = 0, starCap = 3) {
   const safeMoves = Math.max(1, moves);
   const elapsedSec = Math.max(0, elapsedMs / 1000);
-  const baseMin = Math.max(1, level.layerCount || level.minMoves || 1);
+  const baseMin = Math.max(1, level.minMoves || level.layerCount || 1);
 
   const par3Moves = level.id === 1 ? baseMin + 1 : baseMin;
   const par3Sec = Math.max(28, baseMin * 6.5 + 16);
@@ -213,18 +213,21 @@ export function applyPullResult(session, {
   layersBefore,
   layersAfter,
   unwound = false,
+  halfUnwound = false,
   snagged = false,
   cinched = false,
   isCleared = false,
+  goalType = null,
 }) {
   const unwoundDelta = Math.max(0, layersBefore - layersAfter);
+  const activeGoalType = goalType || session.level?.goal?.type || 'clear_all';
   let moveCost = 0;
   let penaltyMoves = 0;
   let timePenaltySec = 0;
   let pointsGained = 0;
   let comboChanged = 0;
 
-  if (unwound && unwoundDelta > 0) {
+  if ((unwound && unwoundDelta > 0) || halfUnwound) {
     moveCost = 1;
     session.moves += 1;
     session.totalMovesSpent = (session.totalMovesSpent || 0) + 1;
@@ -234,7 +237,7 @@ export function applyPullResult(session, {
     session.knotState = 'ready';
     session.wasSnagCinched = false;
 
-    if (session.modeId === 'time_rush') {
+    if (session.modeId === 'time_rush' && unwoundDelta > 0) {
       const mult = Math.min(5, Math.max(1, session.combo));
       pointsGained = unwoundDelta * 20 * mult;
       session.score += pointsGained;
@@ -278,11 +281,20 @@ export function applyPullResult(session, {
   let failed = false;
   let failReason = null;
 
-  // STRICT LAYER-CLEAR GUARD: never clear if layersAfter > 0!
-  const boardCleared = Boolean(isCleared) && layersAfter === 0;
+  // STRICT LAYER-CLEAR GUARD:
+  // - For `clear_all` / `no_cinch`: NEVER clear if `layersAfter > 0`!
+  // - For `rescue_strand` / `clear_color`: clear when `isCleared === true` (goal met!).
+  const allowsRemainingOnWin = activeGoalType === 'rescue_strand' || activeGoalType === 'clear_color';
+  const boardCleared = Boolean(isCleared) && (allowsRemainingOnWin || layersAfter === 0);
+
   if (boardCleared) {
     cleared = true;
     session.status = 'won';
+  } else if (cinched && session.penaltyEnabled && activeGoalType === 'no_cinch') {
+    failed = true;
+    failReason = 'cinch_violated';
+    session.status = 'failed';
+    session.failReason = failReason;
   } else if (session.timeLimitSec !== null && session.timeRemainingSec !== null && session.timeRemainingSec <= 0) {
     failed = true;
     failReason = 'timeout';

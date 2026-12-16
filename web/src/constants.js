@@ -10,9 +10,22 @@ export const TWIN_CORE_CENTERS = [
   { x: 222, y: 204 },
 ];
 
+export const PEG_LAYOUTS = {
+  two: [
+    { id: 0, x: 132, y: 204, r: 12.5, label: '左桩' },
+    { id: 1, x: 228, y: 204, r: 12.5, label: '右桩' },
+  ],
+  three: [
+    { id: 0, x: 130, y: 222, r: 12, label: '左桩' },
+    { id: 1, x: 230, y: 222, r: 12, label: '右桩' },
+    { id: 2, x: 180, y: 152, r: 12, label: '顶桩' },
+  ],
+};
+
 // Touch hit radius for grabbing visible free ends (>= 5% viewport width hard requirement)
 export const HIT_RADIUS_RATIO = 0.08;
 export const HIT_RADIUS = BOARD_W * HIT_RADIUS_RATIO; // 28.8 logical px
+export const BIGHT_HIT_RADIUS = BOARD_W * 0.082; // 29.52 logical px
 
 export const ROPE_VISUAL_RADIUS = 6.2;
 
@@ -24,12 +37,81 @@ export const UNWIND_CONFIG = {
   snagCinchPullDist: 34,
   cinchStepIncrement: 0.34,
   directionalMaxCos: Math.cos((80 * Math.PI) / 180), // ~80 deg cone
+  threadBackThreshold: 44,
+  bightPullThreshold: 50,
+  spiralSpinImpulse: 2.35,
   slipAnimDurationMs: 420,
   snagShakeMs: 220,
   timeRushPenaltySec: 3,
   retractSpeed: 0.16,
   curveSamples: 26,
   tailNodesCount: 9,
+};
+
+export const TANGLE_TYPES = {
+  coil: {
+    id: 'coil',
+    name: '叠层绕圈',
+    badge: '绕圈',
+    visual: '同心椭圆叠圈与跨压阴影',
+    rule: '先抽压在最上层的外露线头，逐层暴露内层',
+  },
+  cross_strap: {
+    id: 'cross_strap',
+    name: '跨压互缠',
+    badge: '跨压',
+    visual: '对角弧形跨带压住内圈，带接触边暗线',
+    rule: '先抽跨压在最上方的带线，再依次解内层',
+  },
+  twist: {
+    id: 'twist',
+    name: '拧麻花',
+    badge: '麻花',
+    visual: '双股正弦绞合双螺旋，交替上压下穿',
+    rule: '必须两股交替往外抽；连抽同一股会越拧越紧受罚',
+  },
+  hitch: {
+    id: 'hitch',
+    name: '活结套扣',
+    badge: '活结',
+    visual: '三道紧箍套扣环 + 侧边凸出U形弯环耳',
+    rule: '被勒住的线抽不动，拉错线尾会勒死；须先捏弯环耳抽开活结',
+  },
+  slip_loop: {
+    id: 'slip_loop',
+    name: '套环活扣',
+    badge: '套环',
+    visual: 'U形套环领口扣住内圈',
+    rule: '先抽松外层套环，零收紧失误方可稳解',
+  },
+  thread: {
+    id: 'thread',
+    name: '穿环回穿',
+    badge: '穿环',
+    visual: '带深色洞口的镂空圆环 + 穿过洞口的穿线与回穿虚线',
+    rule: '先将穿环线头反向穿回洞口脱环，再抽环本身；顺序错或往外扯会卡死',
+  },
+  peg_fig8: {
+    id: 'peg_fig8',
+    name: '多桩八字',
+    badge: '八字桩',
+    visual: '2-3 枚立体木/铜固定桩 + 贴桩八字/蛇形绕圈',
+    rule: '绕桩八字按交错顺序退绕，违序会被固定桩硬卡',
+  },
+  spiral_ball: {
+    id: 'spiral_ball',
+    name: '旋转线球',
+    badge: '旋球',
+    visual: '带经纬缝线的可旋转球核 + 同心螺旋缠层',
+    rule: '顺切向抽外层时线球核心同步转动，带动内层出口转出',
+  },
+  braid: {
+    id: 'braid',
+    name: '三股辫织',
+    badge: '辫织',
+    visual: '三股斜向交织麻花辫与顶部束扣',
+    rule: '必须从尾端按左右交替解辫再抽中锁股，先抽中股会卡死',
+  },
 };
 
 export const WRAP_KINDS = {
@@ -45,11 +127,47 @@ export const WRAP_KINDS = {
     badge: '跨压',
     desc: '外层毛线横跨压住内层线圈，须先抽开压在最上面的跨线',
   },
+  twist: {
+    id: 'twist',
+    name: '拧麻花',
+    badge: '麻花',
+    desc: '两股线拧成耳机麻花双螺旋，须两股交替往外抽，连抽同一股越拧越紧',
+  },
+  hitch: {
+    id: 'hitch',
+    name: '活结套扣',
+    badge: '活结',
+    desc: '套扣勒住别根线，须捏住凸出的活结弯环抽开，硬拉被勒线会收紧',
+  },
   slip_loop: {
     id: 'slip_loop',
     name: '套环活结',
     badge: '套环',
     desc: '环套扣住内层线身，被压住时硬拉会在卡点勒紧',
+  },
+  thread: {
+    id: 'thread',
+    name: '穿环回穿',
+    badge: '穿环',
+    desc: '线穿过另一股的洞口，须先把线头反向穿回洞口脱环，再抽环线',
+  },
+  peg_fig8: {
+    id: 'peg_fig8',
+    name: '绕多桩八字',
+    badge: '八字桩',
+    desc: '绕固定木桩的八字缠法，按交错顺序退绕避免被木桩卡死',
+  },
+  spiral_ball: {
+    id: 'spiral_ball',
+    name: '旋转线球',
+    badge: '旋球',
+    desc: '多层螺旋缠成球团，抽外层时线球随拉力转动露出口',
+  },
+  braid: {
+    id: 'braid',
+    name: '三股辫织',
+    badge: '辫织',
+    desc: '三股编织麻花辫，先解左右两侧编股再抽中央锁芯',
   },
   interweave: {
     id: 'interweave',
@@ -74,6 +192,213 @@ export const WRAP_KINDS = {
     name: '双核八字缠',
     badge: '双核',
     desc: '双毛线团 8 字跨接互缠，先抽跨团外桥再逐核解散',
+  },
+};
+
+// Every single level (1..36) carries a perceptible, mechanically enforced newTwist (29 distinct!)
+export const TWIST_INFO = {
+  first_pull: {
+    id: 'first_pull',
+    name: '初抽外层',
+    badge: '入门',
+    category: 'tangle',
+    tip: '捏住外层发光线头往外抽，一层层解开毛线团。',
+  },
+  cross_weave: {
+    id: 'cross_weave',
+    name: '三股跨压',
+    badge: '跨压',
+    category: 'tangle',
+    tip: '观察压叠阴影，先抽压在最上面的跨带线。',
+  },
+  twist_helix: {
+    id: 'twist_helix',
+    name: '双股拧麻花',
+    badge: '麻花',
+    category: 'tangle',
+    tip: '两股线拧成麻花！必须左右两股交替往外抽，连抽同一股会越拧越紧！',
+  },
+  move_budget: {
+    id: 'move_budget',
+    name: '步数精算',
+    badge: '限步',
+    category: 'goal',
+    tip: '引入步数上限！硬拉被压住的线会卡点收紧罚步。',
+  },
+  buried_end: {
+    id: 'buried_end',
+    name: '被埋线头',
+    badge: '埋头',
+    category: 'dependency',
+    tip: '暗淡缩在圈下的线头被压埋不可捏，须先抽开压住它的外层才会弹出！',
+  },
+  diamond_choke: {
+    id: 'diamond_choke',
+    name: '菱形牵连陷阱',
+    badge: '牵连',
+    category: 'dependency',
+    tip: '两根线看似都能动，但先抽带红橙勒环的外线会勒紧内线！先松内线！',
+  },
+  hitch_bight: {
+    id: 'hitch_bight',
+    name: '活结抽弯环',
+    badge: '弯环',
+    category: 'action',
+    tip: '套环活结勒住了别根线，须捏住凸出的弯环耳往外抽弹开套环！',
+  },
+  countdown_rush: {
+    id: 'countdown_rush',
+    name: '限时解扣',
+    badge: '限时',
+    category: 'goal',
+    tip: '时间归零判负！看清活结弯环与压叠，快速抽解。',
+  },
+  decoy_end: {
+    id: 'decoy_end',
+    name: '回折假线头',
+    badge: '假头',
+    category: 'dependency',
+    tip: '带暗叉扣的是回折假头，捏它会打滑弹回，请认准发光真线头或弯环！',
+  },
+  rescue_target: {
+    id: 'rescue_target',
+    name: '营救星标线',
+    badge: '营救',
+    category: 'goal',
+    tip: '特殊目标：无需全清，只要救出带金色★标记的那根线即刻过关！',
+  },
+  choke_chain: {
+    id: 'choke_chain',
+    name: '连环套扣链',
+    badge: '连扣',
+    category: 'dependency',
+    tip: '活结套扣连环相扣：哪怕内层序更低，也须先抽弯环解扣再抽被勒线！',
+  },
+  zero_cinch_strict: {
+    id: 'zero_cinch_strict',
+    name: '零收紧严苛',
+    badge: '零错',
+    category: 'goal',
+    tip: '严苛目标：全程不可触发一次卡点勒紧，触发即判失误！',
+  },
+  thread_eyelet: {
+    id: 'thread_eyelet',
+    name: '穿环反向回穿',
+    badge: '穿环',
+    category: 'action',
+    tip: '线穿过环的洞口！把穿环线头反向拖回洞口脱环，往外硬拉会卡死！',
+  },
+  reverse_lock: {
+    id: 'reverse_lock',
+    name: '内层反锁外环',
+    badge: '反锁',
+    category: 'dependency',
+    tip: '外层圆环被内层穿线反锁！必须先反向穿出内层线，外环才能松动！',
+  },
+  nested_rings: {
+    id: 'nested_rings',
+    name: '环中套环',
+    badge: '双环',
+    category: 'dependency',
+    tip: '双穿环层层相套，按从内环到外环的顺序依次回穿解脱！',
+  },
+  side_pull_right: {
+    id: 'side_pull_right',
+    name: '右侧单向出线',
+    badge: '右抽',
+    category: 'constraint',
+    tip: '左侧有挡栏限制，普通抽线须朝右侧扇区顺势拉出！',
+  },
+  thread_then_pull: {
+    id: 'thread_then_pull',
+    name: '先穿环再抽弯环',
+    badge: '复合技',
+    category: 'action',
+    tip: '复合手法：先反向回穿脱出穿环线，再拉活结弯环释放余层！',
+  },
+  color_priority: {
+    id: 'color_priority',
+    name: '指定色优先禁碰',
+    badge: '禁色',
+    category: 'goal',
+    tip: '目标：先解完星标指定色线！警戒虚环线未解锁前触碰即受罚！',
+  },
+  peg_figure8: {
+    id: 'peg_figure8',
+    name: '双桩八字缠',
+    badge: '双桩',
+    category: 'tangle',
+    tip: '绕两枚固定木桩的八字缠法，按交错层序退绕避免被桩卡住！',
+  },
+  tri_peg_weave: {
+    id: 'tri_peg_weave',
+    name: '三桩蛇形织',
+    badge: '三桩',
+    category: 'tangle',
+    tip: '三桩三角布局！绕顶桩与底桩的跨线互相压锁，先解最外绕桩弧！',
+  },
+  side_pull_left: {
+    id: 'side_pull_left',
+    name: '左侧单向出线',
+    badge: '左抽',
+    category: 'constraint',
+    tip: '右侧有挡栏限制，抽线须朝左侧扇区顺势拉出！',
+  },
+  tangent_pull: {
+    id: 'tangent_pull',
+    name: '环口切线顺抽',
+    badge: '切线',
+    category: 'constraint',
+    tip: '带切线箭头的绕桩层须顺着出线切线方向往外抽，逆向会卡口！',
+  },
+  mutual_cinch: {
+    id: 'mutual_cinch',
+    name: '双向互勒拆解',
+    badge: '互勒',
+    category: 'dependency',
+    tip: '绕桩线间暗藏双向牵连，先抽开弯环与内侧安全线避免勒死！',
+  },
+  spiral_spin: {
+    id: 'spiral_spin',
+    name: '旋球切向退绕',
+    badge: '旋球',
+    category: 'tangle',
+    tip: '螺旋毛线球！抽外层时整颗线球随之转动，注意旋转后的新线头！',
+  },
+  double_pull_heavy: {
+    id: 'double_pull_heavy',
+    name: '二段重抽厚圈',
+    badge: '二段抽',
+    category: 'action',
+    tip: '带 ×2 标记的厚圈抽第一次仅松开一半，需再抽一次彻底滑出！',
+  },
+  twin_release: {
+    id: 'twin_release',
+    name: '束环双股联解',
+    badge: '联解',
+    category: 'action',
+    tip: '抽开带蝴蝶结标记的束环，可一举同时松开被捆住的两层毛线！',
+  },
+  three_braid: {
+    id: 'three_braid',
+    name: '三股麻花辫',
+    badge: '三股辫',
+    category: 'tangle',
+    tip: '三股编织辫！须先解左右两侧编股，再抽中央锁芯，先抽中股会卡死！',
+  },
+  twin_core_bridge: {
+    id: 'twin_core_bridge',
+    name: '双团跨桥编织',
+    badge: '双团',
+    category: 'tangle',
+    tip: '左右双团配跨桥编织，先断桥解辫再分团清空！',
+  },
+  grand_medley: {
+    id: 'grand_medley',
+    name: '全缠型宗师考',
+    badge: '全缠型',
+    category: 'tangle',
+    tip: '终极综合：麻花＋穿环＋活结弯环＋埋头＋三股辫同场考验！',
   },
 };
 
@@ -329,12 +654,12 @@ export const PALETTES = [
 ];
 
 export const CHAPTERS = [
-  { id: 1, name: '初抽线头', subtitle: '捏住线头逐层退绕与跨压互缠', color: '#E85D5A', start: 1, end: 6 },
-  { id: 2, name: '套环限时', subtitle: '套环活结与限时抽线节奏', color: '#E89B2D', start: 7, end: 12 },
-  { id: 3, name: '多股回绕', subtitle: '同股多次绕入与步步精抽', color: '#2CA58D', start: 13, end: 18 },
-  { id: 4, name: '顺向退绕', subtitle: '顺着环口切线拉出不卡口', color: '#3A86D4', start: 19, end: 24 },
-  { id: 5, name: '双匝厚圈', subtitle: '双匝加厚缠圈与高密压叠', color: '#8B5CF6', start: 25, end: 30 },
-  { id: 6, name: '双核宗师', subtitle: '双核八字互缠与终极毛线团', color: '#E0569C', start: 31, end: 36 },
+  { id: 1, name: '跨压麻花', subtitle: '抽线头、双股拧麻花与菱形牵连', color: '#E85D5A', start: 1, end: 6 },
+  { id: 2, name: '活结套扣', subtitle: '活结弯环、埋头假头与星标营救', color: '#E89B2D', start: 7, end: 12 },
+  { id: 3, name: '穿环回穿', subtitle: '洞口反向回穿与环中套环反锁', color: '#2CA58D', start: 13, end: 18 },
+  { id: 4, name: '多桩八字', subtitle: '双桩三桩八字绕法与单侧切线抽', color: '#3A86D4', start: 19, end: 24 },
+  { id: 5, name: '旋转线球', subtitle: '螺旋球核转动、二段厚圈与束环联解', color: '#8B5CF6', start: 25, end: 30 },
+  { id: 6, name: '辫织宗师', subtitle: '三股辫织与全缠型终极毛线团', color: '#E0569C', start: 31, end: 36 },
 ];
 
 export const MECHANIC_INFO = {
@@ -346,9 +671,17 @@ export const MECHANIC_INFO = {
     label: '跨压互缠',
     tip: '观察压叠阴影，先抽压在最上面的跨线。',
   },
+  twist: {
+    label: '拧麻花',
+    tip: '两股线拧成麻花！必须交替抽两股，连抽同一股会越拧越紧！',
+  },
   move_limit: {
     label: '步数上限',
     tip: '步数用完将判失败，硬拉被压住的线还会卡点收紧罚步！',
+  },
+  hitch: {
+    label: '活结套环',
+    tip: '套环活结勒住了别根线，须先捏住凸出的弯环往外抽开套环！',
   },
   slip_loop: {
     label: '套环活结',
@@ -356,7 +689,23 @@ export const MECHANIC_INFO = {
   },
   time_limit: {
     label: '限时倒计时',
-    tip: '时间归零将判失败，看清最外层压叠快速抽解。',
+    tip: '时间归零将判失败，看清压叠与活结弯环快速抽解。',
+  },
+  thread: {
+    label: '穿环回穿',
+    tip: '线穿过圆环洞口！把穿环线头反向拖回洞口脱环，再抽圆环！',
+  },
+  peg_fig8: {
+    label: '多桩八字',
+    tip: '毛线绕固定木桩八字缠绕，按交错顺序退绕避免被桩卡住。',
+  },
+  spiral_ball: {
+    label: '旋转线球',
+    tip: '多层螺旋缠成球，抽外层时线球核心同步转动暴露新出口！',
+  },
+  braid: {
+    label: '三股辫织',
+    tip: '三股编织成辫，先解左右两侧编股再抽中央锁芯！',
   },
   interweave: {
     label: '多股回绕',

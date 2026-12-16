@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CHAPTERS, MECHANIC_INFO } from '../src/constants.js';
+import { CHAPTERS, MECHANIC_INFO, TWIST_INFO, TANGLE_TYPES } from '../src/constants.js';
 import {
   TOTAL_LEVELS,
   LEVEL_SPECS,
@@ -55,18 +55,65 @@ test('Level 1 tutorial constraints & Levels 1-3 zero failure penalty', () => {
 });
 
 test('difficulty metrics (strandCount, layerCount, minMoves) are strictly monotonically non-decreasing across all 36 levels', () => {
-  for (let i = 1; i < LEVEL_SPECS.length; i++) {
-    const prev = LEVEL_SPECS[i - 1];
+  let prevMinMoves = 0;
+  for (let i = 0; i < LEVEL_SPECS.length; i++) {
     const curr = LEVEL_SPECS[i];
-    assert.ok(
-      curr.strandCount >= prev.strandCount,
-      `L${curr.id} strandCount (${curr.strandCount}) dropped below L${prev.id} (${prev.strandCount})`
-    );
-    assert.ok(
-      curr.layerCount >= prev.layerCount,
-      `L${curr.id} layerCount (${curr.layerCount}) dropped below L${prev.id} (${prev.layerCount})`
-    );
+    const lv = generateLevel(curr.id);
+    if (i > 0) {
+      const prev = LEVEL_SPECS[i - 1];
+      assert.ok(
+        curr.strandCount >= prev.strandCount,
+        `L${curr.id} strandCount (${curr.strandCount}) dropped below L${prev.id} (${prev.strandCount})`
+      );
+      assert.ok(
+        curr.layerCount >= prev.layerCount,
+        `L${curr.id} layerCount (${curr.layerCount}) dropped below L${prev.id} (${prev.layerCount})`
+      );
+      assert.ok(
+        lv.minMoves >= prevMinMoves,
+        `L${curr.id} minMoves (${lv.minMoves}) dropped below L${prev.id} (${prevMinMoves})`
+      );
+    }
+    prevMinMoves = lv.minMoves;
   }
+});
+
+test('every level has a non-empty newTwist, no two adjacent levels share the same twist, and >= 20 distinct twists exist', () => {
+  const distinct = new Set();
+  for (let i = 0; i < LEVEL_SPECS.length; i++) {
+    const spec = LEVEL_SPECS[i];
+    assert.equal(typeof spec.newTwist, 'string', `L${spec.id} newTwist must be a string`);
+    assert.ok(spec.newTwist.length > 0, `L${spec.id} newTwist must be non-empty`);
+    assert.ok(TWIST_INFO[spec.newTwist], `L${spec.id} unknown newTwist: ${spec.newTwist}`);
+    if (i > 0) {
+      assert.notEqual(
+        spec.newTwist,
+        LEVEL_SPECS[i - 1].newTwist,
+        `Adjacent levels L${LEVEL_SPECS[i - 1].id} and L${spec.id} share the same newTwist: ${spec.newTwist}`
+      );
+    }
+    distinct.add(spec.newTwist);
+  }
+  assert.ok(distinct.size >= 20, `Expected >= 20 distinct twists across 36 levels, got ${distinct.size}`);
+});
+
+test('at least 5 distinct tangle archetypes exist and >= 3 levels have genuinely Non-LIFO solutionOrder', () => {
+  const tangleTypes = new Set();
+  let nonLifoCount = 0;
+  for (const spec of LEVEL_SPECS) {
+    const lv = generateLevel(spec.id);
+    assert.ok(TANGLE_TYPES[lv.tangleType], `L${spec.id} unknown tangleType: ${lv.tangleType}`);
+    tangleTypes.add(lv.tangleType);
+    const lifoOrder = Array.from({ length: lv.layerCount }, (_, idx) => lv.layerCount - 1 - idx);
+    const isLifo = lv.solutionOrder.length === lifoOrder.length
+      && lv.solutionOrder.every((id, idx) => id === lifoOrder[idx]);
+    if (!isLifo) nonLifoCount++;
+  }
+  for (const requiredType of ['twist', 'thread', 'hitch', 'peg_fig8', 'spiral_ball']) {
+    assert.ok(tangleTypes.has(requiredType), `Missing required tangle archetype: ${requiredType}`);
+  }
+  assert.ok(tangleTypes.size >= 5, `Expected >= 5 tangle types, got ${tangleTypes.size}`);
+  assert.ok(nonLifoCount >= 3, `Expected >= 3 Non-LIFO levels, got ${nonLifoCount}`);
 });
 
 test('each level introduces at most 1 new mechanic relative to previous level', () => {
@@ -96,15 +143,19 @@ test('all 36 classic levels: 100% solvable by real free-end pulling, length-cons
     const blockedCount = getRemainingLayers(board).filter((l) => isLayerBlocked(board, l)).length;
     assert.ok(blockedCount >= 1, `L${spec.id} must have >= 1 pinned inner layer`);
 
-    // Prove 100% solvability via real free-end pulls along reverse-generated solutionOrder
+    // Prove 100% solvability via real multi-action pulls along solutionSteps
     const proof = verifyLevelSolvableByPulling(lv);
     assert.equal(proof.ok, true, `L${spec.id} solvability proof failed: ${JSON.stringify(proof)}`);
-    assert.equal(proof.steps, spec.layerCount);
-    assert.equal(proof.remainingLayers, 0);
+    assert.equal(proof.steps, lv.minMoves, `L${spec.id} steps (${proof.steps}) must equal minMoves (${lv.minMoves})`);
+    if (lv.goal.type === 'clear_all' || lv.goal.type === 'no_cinch') {
+      assert.equal(proof.remainingLayers, 0);
+    } else {
+      assert.ok(proof.remainingLayers >= 1, `L${spec.id} (${lv.goal.type}) should win with distractor layer(s) remaining`);
+    }
     assert.equal(proof.lengthConserved, true);
 
     if (lv.moveLimit !== null) {
-      assert.ok(lv.moveLimit >= lv.layerCount, `L${spec.id} moveLimit must be >= layerCount`);
+      assert.ok(lv.moveLimit >= lv.minMoves, `L${spec.id} moveLimit must be >= minMoves`);
     }
   }
 });

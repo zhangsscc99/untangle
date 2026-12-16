@@ -92,15 +92,34 @@ function computePixelDiffRatio(before, after) {
   return diff / Math.max(1, pixels);
 }
 
+async function dragBoardCoordsWithRealMouse(page, from, to, steps = 14) {
+  const coords = await page.evaluate(({ a, b }) => ({
+    start: window.__UNTANGLE__.boardToClient(a.x, a.y),
+    end: window.__UNTANGLE__.boardToClient(b.x, b.y),
+  }), { a: from, b: to });
+  await page.mouse.move(coords.start.x, coords.start.y);
+  await page.mouse.down();
+  await page.mouse.move(coords.end.x, coords.end.y, { steps });
+  await page.mouse.up();
+}
+
+async function performRecommendedActionWithRealMouse(page) {
+  const rec = await page.evaluate(() => window.__UNTANGLE__.getState().recommendedPull);
+  if (!rec) throw new Error('No recommended action found on active board!');
+  const dist = rec.action === 'pull_bight' ? 76 : rec.action === 'thread_back' ? 88 : 96;
+  const to = {
+    x: rec.from.x + rec.pullDirection.x * dist,
+    y: rec.from.y + rec.pullDirection.y * dist,
+  };
+  await dragBoardCoordsWithRealMouse(page, rec.from, to, 14);
+  return rec;
+}
+
 async function solveCurrentBoardByPullingEnds(page) {
   for (let guard = 0; guard < 36; guard++) {
     const st = await page.evaluate(() => window.__UNTANGLE__.getState());
     if (st.isCleared || st.status !== 'playing') return;
-    const rec = st.recommendedPull;
-    if (!rec) throw new Error('No unblocked pull found on active board!');
-    const strand = st.strands.find((s) => s.id === rec.strandId);
-    const pullDist = strand && strand.twoStage ? 105 : 86;
-    await pullFreeEndWithRealMouse(page, rec.strandId, pullDist);
+    await performRecommendedActionWithRealMouse(page);
   }
 }
 
@@ -476,4 +495,162 @@ test('Par Challenge & Time Rush modes enforce move limits and countdown cleanly'
   await expect(page.getByTestId('timer-pill')).toBeVisible();
   await expect(page.getByTestId('fail-overlay')).toBeVisible({ timeout: 5000 });
   await expect(page.getByTestId('fail-eyebrow')).toContainText('冲刺结束');
+});
+
+test('Variety E2E 1 — Twist (拧麻花 L3): pulling same strand twice is blocked (twist_tighten); alternating mouse drags clear to WIN', async ({ page }) => {
+  await page.goto(`${baseUrl}/?level=3`, { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('level-badge')).toHaveText('第 3 关');
+  const init = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(init.tangleType).toBe('twist');
+  expect(init.newTwist).toBe('twist_helix');
+
+  // 1. Pull first outermost twist strand -> unwinds (-1 layer)
+  const firstRec = await performRecommendedActionWithRealMouse(page);
+  const after1 = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(after1.remainingLayers).toBe(init.remainingLayers - 1);
+
+  // 2. WRONG OPERATION: pull the SAME twisted strand again without alternating -> blocked with twist_tighten!
+  await pullFreeEndWithRealMouse(page, firstRec.strandId, 88);
+  const afterWrong = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(afterWrong.remainingLayers).toBe(after1.remainingLayers);
+  expect(afterWrong.lastSnagged).toBe(true);
+  expect(afterWrong.lastEvent).toBe('twist_tighten');
+
+  // 3. Alternate & solve remaining layers by real mouse drags -> WIN!
+  await solveCurrentBoardByPullingEnds(page);
+  await expect(page.getByTestId('win-overlay')).toBeVisible();
+  await expect(page.locator('#app')).toHaveAttribute('data-state', 'won');
+});
+
+test('Variety E2E 2 — Hitch & Bight (活结弯环 L7): choked victim & wrong tail blocked; real mouse drag on bight ear frees victim & clears to WIN', async ({ page }) => {
+  await page.goto(`${baseUrl}/?level=7`, { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('level-badge')).toHaveText('第 7 关');
+
+  // Advance until the hitch_collar bight action is next
+  for (let i = 0; i < 10; i++) {
+    const st = await page.evaluate(() => window.__UNTANGLE__.getState());
+    if (st.recommendedPull?.action === 'pull_bight') break;
+    await performRecommendedActionWithRealMouse(page);
+  }
+
+  const atHitch = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(atHitch.tangleType).toBe('hitch');
+  expect(atHitch.recommendedPull?.action).toBe('pull_bight');
+
+  const chokedVictim = atHitch.strands.find((s) => s.blockReason === 'choked');
+  expect(chokedVictim).toBeTruthy();
+
+  // 1. WRONG OPERATION A: pull choked victim strand -> blocked (choke_snag) & layers unchanged!
+  await pullFreeEndWithRealMouse(page, chokedVictim.id, 88);
+  const afterChoked = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(afterChoked.remainingLayers).toBe(atHitch.remainingLayers);
+  expect(afterChoked.lastSnagged).toBe(true);
+
+  // 2. WRONG OPERATION B: pull hitch's regular free end instead of its protruding bight ear -> blocked (hitch_tighten)!
+  const hitchStrand = atHitch.strands.find((s) => s.id === atHitch.recommendedPull.strandId);
+  await pullFreeEndWithRealMouse(page, hitchStrand.id, 88);
+  const afterWrongTail = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(afterWrongTail.remainingLayers).toBe(atHitch.remainingLayers);
+  expect(afterWrongTail.lastSnagged).toBe(true);
+
+  // 3. CORRECT ACTION: real mouse drag on the protruding bight ear -> unwinds hitch & frees choked victim!
+  await performRecommendedActionWithRealMouse(page);
+  const afterBight = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(afterBight.remainingLayers).toBe(atHitch.remainingLayers - 1);
+  const victimNow = afterBight.strands.find((s) => s.id === chokedVictim.id);
+  expect(victimNow.blocked).toBe(false);
+
+  // Finish level to WIN!
+  await solveCurrentBoardByPullingEnds(page);
+  await expect(page.getByTestId('win-overlay')).toBeVisible();
+  await expect(page.locator('#app')).toHaveAttribute('data-state', 'won');
+});
+
+test('Variety E2E 3 — Thread Back (穿环回穿 L13): pulling outer ring jams; dragging threaded end back through eyelet unlocks & clears to WIN', async ({ page }) => {
+  await page.goto(`${baseUrl}/?level=13`, { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('level-badge')).toHaveText('第 13 关');
+
+  // Advance until the thread_back action is next
+  for (let i = 0; i < 14; i++) {
+    const st = await page.evaluate(() => window.__UNTANGLE__.getState());
+    if (st.recommendedPull?.action === 'thread_back') break;
+    await performRecommendedActionWithRealMouse(page);
+  }
+
+  const atThread = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(atThread.tangleType).toBe('thread');
+  expect(atThread.recommendedPull?.action).toBe('thread_back');
+
+  const jammedRing = atThread.strands.find((s) => s.blockReason === 'threaded');
+  expect(jammedRing).toBeTruthy();
+
+  // 1. WRONG OPERATION A: pull outer ring before unthreading -> blocked (thread_jam)!
+  await pullFreeEndWithRealMouse(page, jammedRing.id, 88);
+  const afterJam = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(afterJam.remainingLayers).toBe(atThread.remainingLayers);
+  expect(afterJam.lastSnagged).toBe(true);
+
+  // 2. WRONG OPERATION B: drag threaded strand OUTWARD away from eyelet -> blocked!
+  const passStrand = atThread.strands.find((s) => s.id === atThread.recommendedPull.strandId);
+  const dx = passStrand.freeEnd.x - passStrand.eyeletCenter.x;
+  const dy = passStrand.freeEnd.y - passStrand.eyeletCenter.y;
+  const len = Math.hypot(dx, dy) || 1;
+  await dragBoardCoordsWithRealMouse(page, passStrand.freeEnd, {
+    x: passStrand.freeEnd.x + (dx / len) * 84,
+    y: passStrand.freeEnd.y + (dy / len) * 84,
+  });
+  const afterOutward = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(afterOutward.remainingLayers).toBe(atThread.remainingLayers);
+  expect(afterOutward.lastSnagged).toBe(true);
+
+  // 3. CORRECT ACTION: drag free end BACK THROUGH eyelet -> unwinds pass & unlocks outer ring!
+  await performRecommendedActionWithRealMouse(page);
+  const afterThreadBack = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(afterThreadBack.remainingLayers).toBe(atThread.remainingLayers - 1);
+  expect(afterThreadBack.strands.find((s) => s.id === jammedRing.id).blocked).toBe(false);
+
+  // Solve remaining layers to WIN!
+  await solveCurrentBoardByPullingEnds(page);
+  await expect(page.getByTestId('win-overlay')).toBeVisible();
+  await expect(page.locator('#app')).toHaveAttribute('data-state', 'won');
+});
+
+test('Variety E2E 4 — Diamond Non-LIFO Trap (L6) & Spinning Spiral Ball (L25) verified with real mouse drags', async ({ page }) => {
+  // Part A: L6 Diamond Choke Trap
+  await page.goto(`${baseUrl}/?level=6`, { waitUntil: 'domcontentloaded' });
+  const init6 = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(init6.newTwist).toBe('diamond_choke');
+  expect(init6.chokeTraps.length).toBeGreaterThanOrEqual(1);
+
+  // Advance until both trigger & victim of choke trap are exposed
+  const trap = init6.chokeTraps[0];
+  for (let i = 0; i < 8; i++) {
+    const st = await page.evaluate(() => window.__UNTANGLE__.getState());
+    if (st.recommendedPull?.layerId === trap.victimLayerId) break;
+    await performRecommendedActionWithRealMouse(page);
+  }
+  const atDiamond = await page.evaluate(() => window.__UNTANGLE__.getState());
+  const triggerLayer = atDiamond.layers.find((l) => l.id === trap.triggerLayerId);
+
+  // Pull outer trigger FIRST (naive LIFO) -> triggers choke_trap_triggered & does NOT unwind!
+  await pullFreeEndWithRealMouse(page, triggerLayer.strandId, 88);
+  const afterTrap = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(afterTrap.remainingLayers).toBe(atDiamond.remainingLayers);
+  expect(afterTrap.lastSnagged).toBe(true);
+
+  // Restart L6 and solve cleanly via Non-LIFO order (inner victim first -> outer trigger)!
+  await page.getByTestId('btn-restart').click();
+  await solveCurrentBoardByPullingEnds(page);
+  await expect(page.getByTestId('win-overlay')).toBeVisible();
+
+  // Part B: L25 Spinning Spiral Ball
+  await page.goto(`${baseUrl}/?level=25`, { waitUntil: 'domcontentloaded' });
+  const init25 = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(init25.tangleType).toBe('spiral_ball');
+  expect(init25.coreSpinAngle).toBe(0);
+
+  await performRecommendedActionWithRealMouse(page);
+  const afterSpin = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(afterSpin.remainingLayers).toBe(init25.remainingLayers - 1);
+  expect(Math.abs(afterSpin.coreSpinAngle)).toBeGreaterThan(0.2);
 });

@@ -10,8 +10,9 @@ import {
   getTopRemainingLayerForStrand,
   getActiveLayerCurve,
   isLayerBlocked,
+  isLayerBuried,
 } from './unwind.js';
-import { lerp, clamp } from './geometry.js';
+import { lerp, clamp, findPolylineIntersection } from './geometry.js';
 
 function hexToRgb(hex) {
   const clean = hex.replace('#', '');
@@ -483,15 +484,35 @@ export class BoardRenderer {
   }
 
   /**
-   * Draw the shrinking soft yarn-ball core shadow under the remaining layers.
+   * Draw the shrinking soft yarn-ball core shadow under the remaining layers,
+   * OR fixed craft pegs for `peg_fig8`, OR a rotatable meridian sphere for `spiral_ball`!
    */
   drawTangleCore(ctx, board, remainingCount, totalCount, palette) {
     if (remainingCount <= 0) return;
+
+    // Special case: Fixed multi-peg board (`peg_fig8`)
+    if (board.pegs && board.pegs.length > 0) {
+      ctx.save();
+      for (const peg of board.pegs) {
+        const sh = ctx.createRadialGradient(peg.x + 2, peg.y + 4, 2, peg.x + 2, peg.y + 4, peg.r * 1.9);
+        sh.addColorStop(0, palette.isDark ? 'rgba(0,0,0,0.62)' : 'rgba(90, 56, 42, 0.28)');
+        sh.addColorStop(1, 'rgba(0,0,0,0)');
+        disc(ctx, peg.x + 2, peg.y + 4, peg.r * 1.9, sh);
+        // Peg base ring
+        disc(ctx, peg.x, peg.y, peg.r + 2.2, palette.isDark ? '#4C3D31' : '#D2B295');
+        dome(ctx, peg.x, peg.y, peg.r, '#FFF4E2', '#D8A97C', '#8F603B');
+      }
+      ctx.restore();
+      return;
+    }
+
     const bulkRatio = clamp(remainingCount / Math.max(1, totalCount), 0.18, 1);
     const cores = board.cores || [{ x: 180, y: 204 }];
     const isMulti = cores.length > 1;
     const maxR = isMulti ? 46 : 64;
     const r = 18 + (maxR - 18) * Math.pow(bulkRatio, 0.72);
+    const isSpiral = board.tangleType === 'spiral_ball';
+    const spin = board.coreSpinAngle || 0;
 
     ctx.save();
     for (const c of cores) {
@@ -506,8 +527,161 @@ export class BoardRenderer {
       coreGrad.addColorStop(0, palette.isDark ? '#2B2F42' : '#FFFDF9');
       coreGrad.addColorStop(1, palette.isDark ? '#1B1E2C' : '#F3E3D6');
       disc(ctx, c.x, c.y, r * 0.86, coreGrad);
+
+      // Rotatable stitched meridian spokes for spiral_ball so spin is unmistakable!
+      if (isSpiral) {
+        ctx.save();
+        ctx.translate(c.x, c.y);
+        ctx.rotate(spin);
+        ctx.strokeStyle = palette.isDark ? 'rgba(255,255,255,0.18)' : 'rgba(168, 118, 96, 0.28)';
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([4, 4]);
+        for (let k = 0; k < 3; k++) {
+          const a = (k * Math.PI) / 3;
+          ctx.beginPath();
+          ctx.moveTo(Math.cos(a) * -r * 0.72, Math.sin(a) * -r * 0.72);
+          ctx.lineTo(Math.cos(a) * r * 0.72, Math.sin(a) * r * 0.72);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+        // Small center spool rivet dot
+        disc(ctx, 0, 0, 4.2, palette.isDark ? '#7B84A8' : '#CFA98D');
+        ctx.restore();
+      }
     }
     ctx.restore();
+  }
+
+  /**
+   * Draw raised wooden/brass peg top caps cleanly inside figure-8 loops.
+   */
+  drawPegCaps(ctx, board, palette) {
+    if (!board.pegs || board.pegs.length === 0) return;
+    ctx.save();
+    for (const peg of board.pegs) {
+      disc(ctx, peg.x + 1, peg.y + 2, peg.r * 0.85, palette.isDark ? 'rgba(0,0,0,0.42)' : 'rgba(84, 52, 34, 0.24)');
+      dome(ctx, peg.x, peg.y, peg.r * 0.78, '#FFF9EE', '#E4BC91', '#996A44');
+      ctx.beginPath();
+      ctx.arc(peg.x, peg.y, peg.r * 0.78, 0, Math.PI * 2);
+      ctx.strokeStyle = '#6E4528';
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      disc(ctx, peg.x - 2.2, peg.y - 2.4, 2.2, 'rgba(255,255,255,0.68)');
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Draw side-constraint guide barrier (side_pull_right / side_pull_left).
+   */
+  drawSideConstraintGuide(ctx, board, palette) {
+    if (!board.sideConstraint) return;
+    ctx.save();
+    const isRight = board.sideConstraint === 'right';
+    const wallX = isRight ? 26 : BOARD_W - 26;
+    const openX = isRight ? BOARD_W - 28 : 28;
+    const dir = isRight ? 1 : -1;
+
+    // Blocked barrier rail
+    ctx.strokeStyle = palette.isDark ? 'rgba(255, 108, 108, 0.45)' : 'rgba(217, 67, 79, 0.35)';
+    ctx.lineWidth = 2.6;
+    ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.moveTo(wallX, 78);
+    ctx.lineTo(wallX, 342);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Open-side directional chevrons
+    ctx.strokeStyle = palette.isDark ? 'rgba(46, 229, 157, 0.42)' : 'rgba(44, 165, 141, 0.42)';
+    ctx.lineWidth = 2.2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    for (const cy of [150, 204, 258]) {
+      ctx.beginPath();
+      ctx.moveTo(openX - dir * 5, cy - 6);
+      ctx.lineTo(openX + dir * 3, cy);
+      ctx.lineTo(openX - dir * 5, cy + 6);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Draw visual cues for active diamond choke traps, braid clasp, and decoy folded stubs.
+   */
+  drawSpecialTangleOverlays(ctx, board, palette, nowSec, breath) {
+    // 1. Braid top clasp if any active braid_plait layers remain
+    const activeBraids = board.layers.filter((l) => !l.unwound && l.kind === 'braid_plait');
+    if (activeBraids.length > 0) {
+      const topPt = activeBraids[0].points[0];
+      if (topPt) {
+        ctx.save();
+        ctx.translate(topPt.x, topPt.y - 2);
+        ctx.fillStyle = palette.isDark ? '#3D3550' : '#E7C9AE';
+        ctx.strokeStyle = palette.isDark ? '#A696CE' : '#9B7056';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.roundRect(-24, -7, 48, 14, 7);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 2. Diamond Choke-Link Warning Collars (observable so players can deduce non-LIFO order!)
+    if (board.chokeTraps && board.chokeTraps.length > 0) {
+      for (const trap of board.chokeTraps) {
+        const trig = board.layerById[trap.triggerLayerId];
+        const vic = board.layerById[trap.victimLayerId];
+        if (!trig || !vic || trig.unwound || vic.unwound) continue;
+        const hit = findPolylineIntersection(trig.points, vic.points) || vic.exitPoint;
+        ctx.save();
+        const r = 10 + breath * 2.5;
+        ctx.beginPath();
+        ctx.arc(hit.x, hit.y, r, 0, Math.PI * 2);
+        ctx.strokeStyle = trap.triggered ? '#FF4D4F' : 'rgba(235, 114, 52, 0.85)';
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([4, 3]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // Small tension collar dot
+        disc(ctx, hit.x, hit.y, 3.6, trap.triggered ? '#FF4D4F' : '#F59E0B');
+        ctx.restore();
+      }
+    }
+
+    // 3. Decoy Folded Stubs (假线头)
+    if (board.decoyEnds && board.decoyEnds.length > 0) {
+      for (const dec of board.decoyEnds) {
+        if (!dec.active) continue;
+        const parent = board.layerById[dec.parentLayerId];
+        if (!parent || parent.unwound) continue;
+        const color = palette.colors[dec.strandId % palette.colors.length];
+        const wob = dec.wobbleMs > 0 ? Math.sin(nowSec * 55) * 3.5 : 0;
+        const dx = dec.pos.x + wob;
+        const dy = dec.pos.y;
+        ctx.save();
+        // Muted tucked bead with small X pin so sharp eyes spot it's a decoy!
+        disc(ctx, dx, dy, 8.2, shadeHex(color, -18));
+        ctx.beginPath();
+        ctx.arc(dx, dy, 8.2, 0, Math.PI * 2);
+        ctx.strokeStyle = shadeHex(color, -68);
+        ctx.lineWidth = 1.6;
+        ctx.setLineDash([2.5, 2]);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#FFF7F0CC';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(dx - 3, dy - 3);
+        ctx.lineTo(dx + 3, dy + 3);
+        ctx.moveTo(dx + 3, dy - 3);
+        ctx.lineTo(dx - 3, dy + 3);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
   }
 
   /**
@@ -537,6 +711,11 @@ export class BoardRenderer {
         ctx.lineWidth = 1.6;
         ctx.stroke();
         ctx.setLineDash([]);
+        if (board.goal?.type === 'rescue_strand' && board.goal.targetStrandId === strand.id) {
+          ctx.font = '800 11px sans-serif';
+          ctx.fillStyle = '#E89B2D';
+          ctx.fillText('★', ax, ay + 4);
+        }
         continue;
       }
 
@@ -573,9 +752,9 @@ export class BoardRenderer {
   }
 
   /**
-   * Draw special wrap collar/direction indicators (slip-loop collar, directional tangent chevron, double-turn glint).
+   * Draw special wrap collar/eyelet/hitch/bight/heavy/bundle visual language markers!
    */
-  drawLayerDetailMarker(ctx, layer, color, palette) {
+  drawLayerDetailMarker(ctx, board, layer, color, palette, { exposed, nowSec, breath, isHinted } = {}) {
     const mp = layer.exitPoint;
     if (layer.kind === 'slip_loop') {
       ctx.save();
@@ -589,6 +768,132 @@ export class BoardRenderer {
       ctx.strokeStyle = shadeHex(color, -38);
       ctx.lineWidth = 1.1;
       ctx.stroke();
+      ctx.restore();
+    }
+
+    // 1. Thread Ring Eyelet Hole (穿环洞口 — unmistakable dark open aperture + bright rim!)
+    if (layer.kind === 'thread_ring' && layer.eyeletCenter) {
+      const ec = layer.eyeletCenter;
+      const er = Math.max(10, (layer.eyeletRadius || 22) - 6.5);
+      ctx.save();
+      // Subtle recessed hollow aperture fill
+      disc(ctx, ec.x, ec.y, er, palette.isDark ? 'rgba(6, 8, 16, 0.48)' : 'rgba(54, 34, 48, 0.16)');
+      ctx.beginPath();
+      ctx.arc(ec.x, ec.y, er, 0, Math.PI * 2);
+      ctx.strokeStyle = palette.isDark ? 'rgba(255,255,255,0.55)' : 'rgba(255,255,255,0.85)';
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([3, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.restore();
+    }
+
+    // 2. Thread Pass Return-Path Guide (反向穿回洞口虚线指引!)
+    if (layer.kind === 'thread_pass' && layer.eyeletCenter && exposed) {
+      const strand = board.strands[layer.strandId];
+      const ec = layer.eyeletCenter;
+      const fe = strand ? strand.freeEnd : mp;
+      const dx = ec.x - fe.x;
+      const dy = ec.y - fe.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 14) {
+        const nx = dx / d;
+        const ny = dy / d;
+        ctx.save();
+        ctx.strokeStyle = isHinted ? '#2CA58D' : (palette.isDark ? 'rgba(255,244,210,0.72)' : 'rgba(66, 148, 134, 0.72)');
+        ctx.lineWidth = 2.0;
+        ctx.setLineDash([4, 4]);
+        ctx.lineDashOffset = -(nowSec || 0) * 18;
+        ctx.beginPath();
+        ctx.moveTo(fe.x + nx * 13, fe.y + ny * 13);
+        ctx.lineTo(ec.x - nx * 6, ec.y - ny * 6);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        // Small arrowhead pointing INTO the eyelet hole!
+        const ax = ec.x - nx * 8;
+        const ay = ec.y - ny * 8;
+        const ang = Math.atan2(ny, nx);
+        ctx.translate(ax, ay);
+        ctx.rotate(ang);
+        ctx.beginPath();
+        ctx.moveTo(-5, -4);
+        ctx.lineTo(2, 0);
+        ctx.lineTo(-5, 4);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 3. Hitch Collar (3 tight parallel cinched wrap bands around choked strand!)
+    if (layer.kind === 'hitch_collar' && layer.collarCenter) {
+      const cc = layer.collarCenter;
+      const bDir = layer.bightPullDir || { x: 1, y: 0 };
+      const ang = Math.atan2(bDir.y, bDir.x);
+      ctx.save();
+      ctx.translate(cc.x, cc.y);
+      ctx.rotate(ang);
+      for (const offset of [-5.2, 0, 5.2]) {
+        ctx.beginPath();
+        ctx.roundRect(-8.5, offset - 2.3, 17, 4.6, 2.3);
+        ctx.fillStyle = shadeHex(color, -64);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.roundRect(-7.5, offset - 1.7, 15, 3.4, 1.7);
+        ctx.fillStyle = color;
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 4. Twist Helix alternating symbol near center of twisted strand
+    if (layer.kind === 'twist_helix' && exposed && layer.points.length > 6) {
+      const mid = layer.points[Math.floor(layer.points.length * 0.5)];
+      ctx.save();
+      disc(ctx, mid.x, mid.y, 7.5, palette.isDark ? 'rgba(20,24,38,0.72)' : 'rgba(255,252,248,0.82)');
+      ctx.strokeStyle = shadeHex(color, -44);
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(mid.x, mid.y, 7.5, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.font = '800 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = shadeHex(color, -55);
+      ctx.fillText('⇄', mid.x, mid.y + 0.5);
+      ctx.restore();
+    }
+
+    // 5. Bundle Tie golden bow clasp (`twin_release`)
+    if (layer.kind === 'bundle_tie' && layer.points.length > 4) {
+      const mid = layer.points[Math.floor(layer.points.length * 0.5)];
+      ctx.save();
+      ctx.translate(mid.x, mid.y);
+      ctx.fillStyle = '#FFCA3A';
+      ctx.strokeStyle = '#9E6B12';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.ellipse(-6, 0, 6.5, 4.2, -0.3, 0, Math.PI * 2);
+      ctx.ellipse(6, 0, 6.5, 4.2, 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      disc(ctx, 0, 0, 3.4, '#FFF2B2');
+      ctx.restore();
+    }
+
+    // 6. Two-Pull Heavy indicator (`×2` / `×1`)
+    if (layer.requiresTwoPulls) {
+      const badgeText = layer.doublePullStage === 0 ? '×2' : '×1';
+      ctx.save();
+      ctx.translate(mp.x, mp.y - 12);
+      ctx.fillStyle = layer.doublePullStage === 0 ? '#7C3AED' : '#2CA58D';
+      ctx.beginPath();
+      ctx.roundRect(-10, -7, 20, 14, 7);
+      ctx.fill();
+      ctx.font = '800 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillText(badgeText, 0, 0.5);
       ctx.restore();
     }
 
@@ -611,10 +916,80 @@ export class BoardRenderer {
   }
 
   /**
+   * Draw protruding Hitch Bight Loop Handle (活结弯环耳 — distinct hollow ring handle for `pull_bight`!).
+   */
+  drawBightHandle(ctx, layer, color, palette, { isDragging, isBlocked, isHinted, nowSec, breath }) {
+    if (!layer.bightPoint) return;
+    const bp = layer.bightPoint;
+    const bDir = layer.bightPullDir || { x: 1, y: 0 };
+    const ang = Math.atan2(bDir.y, bDir.x);
+
+    ctx.save();
+    ctx.translate(bp.x, bp.y);
+
+    if (isHinted) {
+      const pulse = (nowSec * 1.5) % 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, 12 + pulse * 15, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(44, 165, 141, ${0.9 * (1 - pulse)})`;
+      ctx.lineWidth = 2.8;
+      ctx.stroke();
+    }
+
+    if (!isBlocked) {
+      const halo = ctx.createRadialGradient(0, 0, 8, 0, 0, 19 + breath * 2.5);
+      halo.addColorStop(0, rgbaHex('#2CA58D', 0.45 + breath * 0.25));
+      halo.addColorStop(1, rgbaHex('#2CA58D', 0));
+      disc(ctx, 0, 0, 22, halo);
+    }
+
+    if (isDragging && !isBlocked && layer.pullProgress > 0.03) {
+      ctx.beginPath();
+      ctx.arc(0, 0, 16, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * layer.pullProgress);
+      ctx.strokeStyle = '#2CA58D';
+      ctx.lineWidth = 3.2;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    // Hollow U-loop bight handle (visually distinct from solid ball free end!)
+    ctx.beginPath();
+    ctx.arc(0, 0, isDragging ? 11.2 : 10.0, 0, Math.PI * 2);
+    ctx.fillStyle = palette.isDark ? 'rgba(22, 26, 38, 0.85)' : 'rgba(255, 253, 249, 0.92)';
+    ctx.fill();
+    ctx.lineWidth = 3.6;
+    ctx.strokeStyle = isBlocked ? shadeHex(color, -28) : '#2CA58D';
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.arc(0, 0, 6.2, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.2;
+    ctx.stroke();
+
+    // Small outward pull chevron on bight ring
+    if (!isBlocked) {
+      ctx.rotate(ang);
+      ctx.beginPath();
+      ctx.moveTo(-2.2, -3.4);
+      ctx.lineTo(2.8, 0);
+      ctx.lineTo(-2.2, 3.4);
+      ctx.strokeStyle = '#2CA58D';
+      ctx.lineWidth = 2.0;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    }
+
+    ctx.restore();
+  }
+
+  /**
    * Draw a strand's visible free end (线头): plush yarn tassel bead or sleek metallic earbud plug.
+   * Buried ends render smaller & dimmed WITHOUT the bright white grip ring!
    */
   drawFreeEndTip(ctx, strand, topLayer, color, theme, palette, opts) {
-    const { isDragging, isBlocked, isHinted, isTutorialTarget, nowSec, breath } = opts;
+    const { isDragging, isBlocked, isBuried = false, isHinted, isTutorialTarget, isRescueTarget = false, isForbidden = false, nowSec, breath } = opts;
     const tip = strand.freeEnd;
     const nodes = strand.tailNodes;
     const prev = nodes.length >= 2 ? nodes[nodes.length - 2] : topLayer.exitPoint;
@@ -622,6 +997,19 @@ export class BoardRenderer {
 
     ctx.save();
     ctx.translate(tip.x, tip.y);
+
+    if (isBuried) {
+      // Tucked/buried under another wrap: dim, smaller, no bright glow or white ring!
+      ctx.globalAlpha = 0.68;
+      disc(ctx, 0, 0, 6.8, shadeHex(color, -35));
+      ctx.beginPath();
+      ctx.arc(0, 0, 6.8, 0, Math.PI * 2);
+      ctx.strokeStyle = shadeHex(color, -72);
+      ctx.lineWidth = 1.3;
+      ctx.stroke();
+      ctx.restore();
+      return;
+    }
 
     // Gentle pulse when player tapped the middle of the ball (teaching: grab the free ends!)
     if (this.freeEndPulseMs > 0) {
@@ -645,6 +1033,17 @@ export class BoardRenderer {
       ctx.stroke();
     }
 
+    // Forbidden color caution dashed ring (color_priority twist)
+    if (isForbidden) {
+      ctx.beginPath();
+      ctx.arc(0, 0, 14.2, 0, Math.PI * 2);
+      ctx.strokeStyle = '#E53935';
+      ctx.lineWidth = 2.2;
+      ctx.setLineDash([3.5, 3]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
     // Live radial unwind progress ring while pulling an unblocked free end!
     if (isDragging && !isBlocked && topLayer.pullProgress > 0.03) {
       ctx.beginPath();
@@ -661,7 +1060,7 @@ export class BoardRenderer {
     sh.addColorStop(1, 'rgba(0,0,0,0)');
     disc(ctx, 1, 3, 14, sh);
 
-    if (!isBlocked) {
+    if (!isBlocked && topLayer.requiredAction !== 'pull_bight') {
       const halo = ctx.createRadialGradient(0, 0, 10, 0, 0, 18 + breath * 2);
       halo.addColorStop(0, rgbaHex(color, 0.42 + breath * 0.22));
       halo.addColorStop(1, rgbaHex(color, 0));
@@ -672,7 +1071,6 @@ export class BoardRenderer {
     if (theme === 'earbud') {
       // Metallic earbud plug oriented outward
       ctx.rotate(ang);
-      // Rubber boot
       ctx.fillStyle = shadeHex(color, -26);
       ctx.beginPath();
       ctx.roundRect(-8, -5.2, 11, 10.4, 3);
@@ -681,7 +1079,6 @@ export class BoardRenderer {
       ctx.beginPath();
       ctx.roundRect(-7, -4.0, 9.5, 6.2, 2.4);
       ctx.fill();
-      // Metallic pin tip
       const metal = ctx.createLinearGradient(0, -3.5, 0, 3.5);
       metal.addColorStop(0, isBlocked ? '#CFD2DD' : '#FFFFFF');
       metal.addColorStop(0.5, isBlocked ? '#989DAE' : '#D2D6E0');
@@ -693,18 +1090,15 @@ export class BoardRenderer {
       ctx.fillStyle = '#4B4F5C';
       ctx.fillRect(7.5, -2.5, 1.2, 5);
     } else {
-      // Plush macaron yarn tassel end (线头) with crisp white grip ring!
       const r = isDragging ? 10.6 : 9.2;
-      // Reserve the white grip rim for exposed ends.
-      disc(ctx, 0, 0, r + 2.2, isBlocked ? shadeHex(color, 16) : '#FFFDFB');
+      const showWhiteRing = !isBlocked && topLayer.requiredAction !== 'pull_bight';
+      disc(ctx, 0, 0, r + 2.2, showWhiteRing ? '#FFFDFB' : shadeHex(color, 16));
       ctx.beginPath();
       ctx.arc(0, 0, r + 2.2, 0, Math.PI * 2);
-      ctx.strokeStyle = shadeHex(color, isBlocked ? -63 : -32);
+      ctx.strokeStyle = shadeHex(color, showWhiteRing ? -32 : -63);
       ctx.lineWidth = 1.4;
       ctx.stroke();
-      // Soft yarn knot dome
-      dome(ctx, 0, 0, r, isBlocked ? shadeHex(color, 32) : '#FFFDFD', color, shadeHex(color, -34));
-      // Mini frayed wool tuft flick sticking out in tangent direction
+      dome(ctx, 0, 0, r, showWhiteRing ? '#FFFDFD' : shadeHex(color, 32), color, shadeHex(color, -34));
       ctx.rotate(ang);
       ctx.strokeStyle = shadeHex(color, -20);
       ctx.lineWidth = 2.0;
@@ -715,8 +1109,18 @@ export class BoardRenderer {
         ctx.lineTo(r + 4.2, dy * 1.15);
         ctx.stroke();
       }
-      // Subtle specular tuft dot
-      disc(ctx, -2.4, -2.8, 1.9, rgbaHex('#FFFFFF', isBlocked ? 0.26 : 0.7 + 0.3 * breath));
+      disc(ctx, -2.4, -2.8, 1.9, rgbaHex('#FFFFFF', showWhiteRing ? 0.7 + 0.3 * breath : 0.26));
+    }
+
+    // Golden rescue star badge for `rescue_target`!
+    if (isRescueTarget) {
+      ctx.rotate(-ang);
+      disc(ctx, 10, -10, 7.2, '#FFCA3A');
+      ctx.font = '800 9.5px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#5C3A00';
+      ctx.fillText('★', 10, -9.5);
     }
 
     ctx.restore();
@@ -842,8 +1246,11 @@ export class BoardRenderer {
     const remainingLayers = getRemainingLayers(board);
     const totalLayers = board.layers.length;
 
-    // 1. Shrinking central yarn ball core cushion
+    // 1. Shrinking central yarn ball core cushion (or fixed craft pegs / spinning sphere)
     this.drawTangleCore(ctx, board, remainingLayers.length, totalLayers, palette);
+
+    // 1b. Side-constraint rail watermark if active
+    this.drawSideConstraintGuide(ctx, board, palette);
 
     // 2. Extracted yarn coils neatly resting along the bottom shelf
     this.drawExtractedTray(ctx, board, theme, palette);
@@ -853,14 +1260,19 @@ export class BoardRenderer {
     const breath = 0.5 - 0.5 * Math.cos(nowSec * Math.PI);
     const tops = board.strands.map((s) => getTopRemainingLayerForStrand(board, s.id));
     const tips = [];
+    const bights = [];
+    const spinAngle = board.tangleType === 'spiral_ball' ? (board.coreSpinAngle || 0) : 0;
+    const hasSpin = Math.abs(spinAngle) > 1e-3;
+
     for (let i = 0; i < remainingLayers.length; i++) {
       const layer = remainingLayers[i];
       const strand = board.strands[layer.strandId];
-      const curve = getActiveLayerCurve(layer);
+      let curve = getActiveLayerCurve(layer);
       if (curve.length < 2) continue;
 
       const hasTail = tops[strand.id] === layer;
-      const exposed = hasTail && !isLayerBlocked(board, layer);
+      const buried = hasTail && isLayerBuried(board, layer);
+      const exposed = hasTail && !buried && !isLayerBlocked(board, layer);
       const isDragging = activeDrag?.layerId === layer.id;
       const depth = remainingLayers.length === 1 ? 1 : i / (remainingLayers.length - 1);
       const color = depthTint(palette.colors[strand.colorIndex % palette.colors.length], depth);
@@ -876,6 +1288,19 @@ export class BoardRenderer {
         glow = rgbaHex('#FFDA5C', winGlow * 0.5);
       }
 
+      // Visually rotate spiral_wrap layers around the spinning core!
+      if (hasSpin && layer.kind === 'spiral_wrap' && !isDragging) {
+        const cx = layer.coreCenter.x;
+        const cy = layer.coreCenter.y;
+        const cs = Math.cos(spinAngle);
+        const sn = Math.sin(spinAngle);
+        curve = curve.map((p) => {
+          const dx = p.x - cx;
+          const dy = p.y - cy;
+          return { x: cx + dx * cs - dy * sn, y: cy + dx * sn + dy * cs };
+        });
+      }
+
       let tail = hasTail ? strand.tailNodes : null;
       if (tail && strand.snagStrain > 0.05) {
         const vib = Math.sin(nowSec * 62) * strand.snagStrain * 2.4;
@@ -885,22 +1310,64 @@ export class BoardRenderer {
         });
       }
 
-      // Leave the existing directional marker beneath its outgoing tail at rest.
+      const markerOpts = {
+        exposed,
+        nowSec,
+        breath,
+        isHinted: hintPull?.layerId === layer.id,
+      };
+
       const markerUnderTail = hasTail && layer.requiredDirection && !isDragging;
-      if (markerUnderTail) this.drawLayerDetailMarker(ctx, layer, color, palette);
+      if (markerUnderTail) this.drawLayerDetailMarker(ctx, board, layer, color, palette, markerOpts);
       const paths = this.getWrapPaths(layer, curve, tail, width, yarn);
       this.strokeYarnCurve(ctx, paths, color, width, yarn, palette.isDark,
         0.8 + depth * 0.4, glow, exposed ? 0.08 + breath * 0.18 : 0);
-      if (!markerUnderTail) this.drawLayerDetailMarker(ctx, layer, color, palette);
-      if (hasTail) tips.push({ strand, layer, color, isDragging, isBlocked: !exposed });
+      if (!markerUnderTail) this.drawLayerDetailMarker(ctx, board, layer, color, palette, markerOpts);
+
+      if (hasTail) {
+        if (buried) {
+          // Draw buried tips IN-LAYER so covering wraps literally paint over them!
+          this.drawFreeEndTip(ctx, strand, layer, color, theme, palette, {
+            isDragging: false,
+            isBlocked: true,
+            isBuried: true,
+            nowSec,
+            breath,
+            isHinted: false,
+            isTutorialTarget: false,
+          });
+        } else {
+          tips.push({ strand, layer, color, isDragging, isBlocked: !exposed });
+        }
+        if (layer.bightPoint && !buried) {
+          bights.push({ layer, color, isDragging: isDragging && activeDrag?.grabKind === 'bight', isBlocked: !exposed });
+        }
+      }
     }
 
-    // 4. Keep every grip visible at its actual hit position, even when its tail is buried.
+    // 3b. Peg top caps, diamond choke collars, braid clasp & decoy stubs
+    this.drawPegCaps(ctx, board, palette);
+    this.drawSpecialTangleOverlays(ctx, board, palette, nowSec, breath);
+
+    // 4. Keep every non-buried grip & hitch bight visible at its actual hit position
+    const rescueTargetId = board.goal?.type === 'rescue_strand' ? board.goal.targetStrandId : null;
+    const forbiddenId = board.goal?.type === 'clear_color' ? board.goal.forbiddenStrandId : null;
     for (const { strand, layer, color, isDragging, isBlocked } of tips) {
       this.drawFreeEndTip(ctx, strand, layer, color, theme, palette, {
-        isDragging, isBlocked, nowSec, breath,
-        isHinted: hintPull?.strandId === strand.id,
+        isDragging, isBlocked, isBuried: false, nowSec, breath,
+        isHinted: hintPull?.strandId === strand.id && hintPull?.action !== 'pull_bight',
         isTutorialTarget: tutorialGuide?.strandId === strand.id,
+        isRescueTarget: rescueTargetId === strand.id,
+        isForbidden: forbiddenId === strand.id,
+      });
+    }
+    for (const { layer, color, isDragging, isBlocked } of bights) {
+      this.drawBightHandle(ctx, layer, color, palette, {
+        isDragging,
+        isBlocked,
+        isHinted: hintPull?.layerId === layer.id && hintPull?.action === 'pull_bight',
+        nowSec,
+        breath,
       });
     }
 
