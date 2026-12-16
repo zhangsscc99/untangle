@@ -117,6 +117,53 @@ async function burnMovesWithPinnedPullsToFail(page) {
   }
 }
 
+// Average a small patch in board coordinates to tolerate DPR and antialiasing.
+async function sampleCrossing(page, points) {
+  return page.getByTestId('game-canvas').evaluate((canvas, points) => {
+    const sx = canvas.width / 360;
+    const sy = canvas.height / 480;
+    const ctx = canvas.getContext('2d');
+    return points.map(([x, y]) => {
+      const { data } = ctx.getImageData(Math.round((x - 1.5) * sx), Math.round((y - 1) * sy),
+        Math.round(3 * sx), Math.round(2 * sy));
+      let r = 0, g = 0, b = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        r += data[i];
+        g += data[i + 1];
+        b += data[i + 2];
+      }
+      const n = data.length / 4;
+      return { redMinusBlue: Math.round((r - b) / n), luma: Math.round((0.21 * r + 0.72 * g + 0.07 * b) / n) };
+    });
+  }, points);
+}
+
+test('Yarn depth: continuous overpass, two contact edges, cast shadow and buried tail', async ({ page }) => {
+  await page.goto(`${baseUrl}/?level=1`);
+  const state = await page.evaluate(() => window.__UNTANGLE__.getState());
+  const { x, y } = state.layers[0].snagPoint;
+  const center = [Math.round(x), Math.round(y)];
+  // Follow the pink strap, then scan the blue coil from above to below the crossing.
+  const [left, middle, right, above, upper, lower, shadow, below] = await sampleCrossing(page, [
+    [141, 205], center, [154, 195], [149, 185], [148, 190], [149, 208], [150, 212], [154, 218],
+  ]);
+  for (const pixel of [left, middle, right]) expect(pixel.redMinusBlue).toBeGreaterThan(15);
+  for (const pixel of [above, shadow, below]) expect(pixel.redMinusBlue).toBeLessThan(-15);
+  expect(above.luma - upper.luma).toBeGreaterThan(30);
+  expect(below.luma - lower.luma).toBeGreaterThan(50);
+  expect(below.luma - shadow.luma).toBeGreaterThan(10);
+
+  await pullFreeEndWithRealMouse(page, state.recommendedPull.strandId);
+  await expect(page.getByTestId('layers-count')).toHaveText('1');
+  const [revealed] = await sampleCrossing(page, [center]);
+  expect(revealed.redMinusBlue).toBeLessThan(-15);
+
+  // L12: the lavender coil crosses the pink free tail at (131.64, 168.75).
+  await page.goto(`${baseUrl}/?level=12`);
+  const [tail] = await sampleCrossing(page, [[132, 169]]);
+  expect(tail.redMinusBlue).toBeLessThan(-15);
+});
+
 test('Level 1 tutorial: pulling pinned end snags; pulling outer free end unwinds layer (-1 + pixel diff + length conserved) and clears to WIN', async ({ page }) => {
   const consoleErrors = [];
   const pageErrors = [];

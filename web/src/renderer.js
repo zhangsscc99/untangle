@@ -29,6 +29,18 @@ function shadeHex(hex, amount) {
   return `rgb(${clampByte(r + amount)}, ${clampByte(g + amount)}, ${clampByte(b + amount)})`;
 }
 
+// Keep a hex base so the rim and tuft shades inherit the same depth adjustment.
+function depthTint(hex, depth) {
+  const { r, g, b } = hexToRgb(hex);
+  const mean = (r + g + b) / 3;
+  const shift = lerp(-11, 5, depth);
+  const channel = (v) => {
+    const tinted = lerp(v, mean, (1 - depth) * 0.08) + shift;
+    return clamp(Math.round(tinted), 0, 255).toString(16).padStart(2, '0');
+  };
+  return `#${channel(r)}${channel(g)}${channel(b)}`;
+}
+
 function rgbaHex(hex, alpha) {
   const { r, g, b } = hexToRgb(hex);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
@@ -64,13 +76,15 @@ function midpoint(a, b) {
 /**
  * Build smooth quadratic Path2D + twisted ply stitch Path2D for any yarn/cord polyline.
  */
-function buildCurvePaths(points, width, yarn) {
+function buildCurvePaths(points, width, yarn, split = 0, phase = null) {
   const body = new Path2D();
   const ply = new Path2D();
   if (!points || points.length < 2) return { body, ply };
 
   const pitch = yarn ? 5.6 : 7.4;
-  let remaining = pitch * 0.5;
+  let remaining = phase ?? pitch * 0.5;
+  let front = null;
+  const capRadius = width * 0.5 + 10; // Include the furthest shadow offset.
   let a = points[0];
   body.moveTo(a.x, a.y);
 
@@ -82,6 +96,17 @@ function buildCurvePaths(points, width, yarn) {
   }
 
   for (let i = 1; i < points.length - 1; i++) {
+    // Continue the outer pass with the very same quadratic and stitch phase.
+    // Overlap just beyond its clipped start cap to avoid a seam at the join.
+    if (i === split) {
+      const paths = buildCurvePaths([a, ...points.slice(i)], width, yarn, 0, remaining);
+      const clip = new Path2D();
+      clip.rect(0, 0, BOARD_W, BOARD_H);
+      clip.moveTo(a.x + capRadius, a.y);
+      clip.arc(a.x, a.y, capRadius, 0, 2 * Math.PI);
+      front = { ...paths, clip, start: a };
+    }
+    if (front && Math.hypot(a.x - front.start.x, a.y - front.start.y) > capRadius + 2) break;
     const b = points[i];
     const c = points[i + 1];
     const end = i === points.length - 2 ? c : midpoint(b, c);
@@ -118,7 +143,7 @@ function buildCurvePaths(points, width, yarn) {
     a = end;
   }
 
-  return { body, ply };
+  return { body, ply, front };
 }
 
 function addPlyStitches(ply, a, b, width, pitch, remaining) {
@@ -147,6 +172,7 @@ export class BoardRenderer {
     this.scaleX = 1;
     this.scaleY = 1;
     this.bgCache = null;
+    this.wrapPaths = new WeakMap();
     this.bgCacheKey = '';
     this.particles = [];
     this.confetti = [];
@@ -398,38 +424,62 @@ export class BoardRenderer {
     }
   }
 
-  /**
-   * Stroke a lush cylindrical yarn or glossy earbud cord with twisted ply stitches & layered shadow.
-   */
-  strokeYarnCurve(ctx, points, color, width, yarn, dark, shadowStrength = 1.0, glowColor = null) {
-    if (!points || points.length < 2) return;
-    const { body, ply } = buildCurvePaths(points, width, yarn);
+  // Live curves and tails are replaced, never edited in place by the pull model.
+  // Cache the joined path (including stitch phase) while the strand rests.
+  getWrapPaths(layer, curve, tail, width, yarn) {
+    const cached = this.wrapPaths.get(curve);
+    if (cached && cached.tail === tail && cached.width === width && cached.yarn === yarn) {
+      return cached.paths;
+    }
+    const points = tail ? curve.concat(tail.slice(1)) : curve;
+    // A single Canvas stroke fuses self-overlaps. Split double turns opposite
+    // the overlap, and eights on a lobe away from the central crossing.
+    let split = 0;
+    const count = layer.points.length;
+    if (layer.kind === 'double_turn') split = Math.floor(count / 2);
+    if (layer.kind === 'figure_eight') {
+      const span = (i) => Math.abs(layer.points[i].x - layer.coreCenter.x);
+      split = Math.floor(count * 0.35);
+      for (let i = split + 1; i < count * 0.65; i++) {
+        if (span(i) > span(split)) split = i;
+      }
+    }
+    const paths = buildCurvePaths(points, width, yarn, curve.length > split + 3 ? split : 0);
+    this.wrapPaths.set(curve, { tail, width, yarn, paths });
+    return paths;
+  }
+
+  strokeYarnCurve(ctx, { body, ply, front }, color, width, yarn, dark, strength, glowColor, glint = 0) {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
-    // Layered contact drop shadow onto underlying yarn layers!
-    const shadowInk = dark ? '#000000' : '#532F3D';
-    const op = (dark ? 1.85 : 1.0) * shadowStrength;
-    strokePath(ctx, body, width + 8.5, rgbaHex(shadowInk, 0.055 * op), 1.3, 3.2);
-    strokePath(ctx, body, width + 4.8, rgbaHex(shadowInk, 0.11 * op), 0.9, 2.1);
-    strokePath(ctx, body, width + 2.2, rgbaHex(shadowInk, 0.15 * op), 0.4, 1.1);
+    // Penumbra falls down-right. A tighter ambient band also shades the uphill cut.
+    const ink = dark ? '#090611' : '#412139';
+    const op = (dark ? 1.25 : 1) * strength;
+    strokePath(ctx, body, width + 12, rgbaHex(ink, 0.055 * op), 1.2, 3.5);
+    strokePath(ctx, body, width + 8, rgbaHex(ink, 0.11 * op), 0.8, 2.6);
+    strokePath(ctx, body, width + 6, rgbaHex(ink, 0.16 * op), 0.2, 0.6);
+    if (glowColor) strokePath(ctx, body, width + 9, glowColor);
 
-    if (glowColor) {
-      strokePath(ctx, body, width + 8.5, glowColor);
-    }
-
-    // Cylindrical shaded contours (macaron yarn softness + key highlight top-left)
-    strokePath(ctx, body, width + 1.8, shadeHex(color, -52));
-    strokePath(ctx, body, width + 0.9, shadeHex(color, -28), -0.08, -0.18);
-    strokePath(ctx, body, width, shadeHex(color, -12), -0.22, -0.44);
+    // The opaque rim cuts through all earlier plies, even at shallow angles.
+    strokePath(ctx, body, width + 2.4, shadeHex(color, -79));
+    strokePath(ctx, body, width + 0.6, shadeHex(color, -30), -0.08, -0.25);
+    strokePath(ctx, body, width, shadeHex(color, -14), -0.22, -0.44);
     strokePath(ctx, body, width * 0.87, color, -0.38, -0.72);
-    strokePath(ctx, body, width * 0.72, '#FFFFFF24', -0.60, -1.04);
-    strokePath(ctx, body, width * 0.54, '#FFFFFF22', -0.82, -1.40);
-    // Twisted wool ply ridges
-    strokePath(ctx, ply, yarn ? 2.15 : 1.05, yarn ? '#48253F4C' : '#48253F24');
-    strokePath(ctx, ply, yarn ? 1.55 : 0.90, yarn ? '#FFFFFF88' : '#FFFFFF52', -0.8, -0.75);
-    strokePath(ctx, body, width * 0.34, '#FFFFFF26', -1.05, -1.8);
-    strokePath(ctx, body, width * 0.14, yarn ? '#FFFFFF1A' : '#FFFFFF56', -1.4, -2.25);
+    strokePath(ctx, body, width * 0.68, '#FFFFFF25', -0.60, -1.04);
+    strokePath(ctx, ply, yarn ? 2.0 : 1.05, yarn ? '#48253F3B' : '#48253F24');
+    strokePath(ctx, ply, yarn ? 1.4 : 0.90, yarn ? '#FFFFFF72' : '#FFFFFF52', -0.8, -0.75);
+
+    // Continuous tinted ridge above the twists, with a soft moving light level.
+    strokePath(ctx, body, width * 0.38, '#FFFFFF32', -0.92, -1.6);
+    strokePath(ctx, body, width * 0.18, rgbaHex('#FFFFFF', (yarn ? 0.14 : 0.32) + glint), -1.2, -2.0);
+
+    if (front) {
+      ctx.save();
+      ctx.clip(front.clip, 'evenodd');
+      this.strokeYarnCurve(ctx, front, color, width, yarn, dark, strength, glowColor, glint);
+      ctx.restore();
+    }
   }
 
   /**
@@ -502,7 +552,8 @@ export class BoardRenderer {
         const rad = 3.5 + t * (maxR - 3.5);
         pts.push({ x: ax + Math.cos(a) * rad, y: ay + Math.sin(a) * rad * 0.72 });
       }
-      this.strokeYarnCurve(ctx, pts, color, yarn ? 6.8 : 5.8, yarn, palette.isDark, 0.45);
+      const width = yarn ? 6.8 : 5.8;
+      this.strokeYarnCurve(ctx, buildCurvePaths(pts, width, yarn), color, width, yarn, palette.isDark, 0.45);
 
       // Mint checkmark badge when strand is 100% extracted!
       if (strand.isCompletelyFree) {
@@ -563,7 +614,7 @@ export class BoardRenderer {
    * Draw a strand's visible free end (线头): plush yarn tassel bead or sleek metallic earbud plug.
    */
   drawFreeEndTip(ctx, strand, topLayer, color, theme, palette, opts) {
-    const { isDragging, isBlocked, isHinted, isTutorialTarget, nowSec } = opts;
+    const { isDragging, isBlocked, isHinted, isTutorialTarget, nowSec, breath } = opts;
     const tip = strand.freeEnd;
     const nodes = strand.tailNodes;
     const prev = nodes.length >= 2 ? nodes[nodes.length - 2] : topLayer.exitPoint;
@@ -610,6 +661,14 @@ export class BoardRenderer {
     sh.addColorStop(1, 'rgba(0,0,0,0)');
     disc(ctx, 1, 3, 14, sh);
 
+    if (!isBlocked) {
+      const halo = ctx.createRadialGradient(0, 0, 10, 0, 0, 18 + breath * 2);
+      halo.addColorStop(0, rgbaHex(color, 0.42 + breath * 0.22));
+      halo.addColorStop(1, rgbaHex(color, 0));
+      disc(ctx, 0, 0, 20, halo);
+      disc(ctx, 0, 0, 12.5 + breath * 0.9, rgbaHex('#FFFFFF', 0.58 + breath * 0.3));
+    }
+
     if (theme === 'earbud') {
       // Metallic earbud plug oriented outward
       ctx.rotate(ang);
@@ -624,8 +683,8 @@ export class BoardRenderer {
       ctx.fill();
       // Metallic pin tip
       const metal = ctx.createLinearGradient(0, -3.5, 0, 3.5);
-      metal.addColorStop(0, '#FFFFFF');
-      metal.addColorStop(0.5, '#D2D6E0');
+      metal.addColorStop(0, isBlocked ? '#CFD2DD' : '#FFFFFF');
+      metal.addColorStop(0.5, isBlocked ? '#989DAE' : '#D2D6E0');
       metal.addColorStop(1, '#7D8291');
       ctx.fillStyle = metal;
       ctx.beginPath();
@@ -636,15 +695,15 @@ export class BoardRenderer {
     } else {
       // Plush macaron yarn tassel end (线头) with crisp white grip ring!
       const r = isDragging ? 10.6 : 9.2;
-      // Outer tactile white grip rim
-      disc(ctx, 0, 0, r + 2.2, palette.isDark ? '#262C3D' : '#FFFDFB');
+      // Reserve the white grip rim for exposed ends.
+      disc(ctx, 0, 0, r + 2.2, isBlocked ? shadeHex(color, 16) : '#FFFDFB');
       ctx.beginPath();
       ctx.arc(0, 0, r + 2.2, 0, Math.PI * 2);
-      ctx.strokeStyle = shadeHex(color, -32);
+      ctx.strokeStyle = shadeHex(color, isBlocked ? -63 : -32);
       ctx.lineWidth = 1.4;
       ctx.stroke();
       // Soft yarn knot dome
-      dome(ctx, 0, 0, r, '#FFFDFD', color, shadeHex(color, -34));
+      dome(ctx, 0, 0, r, isBlocked ? shadeHex(color, 32) : '#FFFDFD', color, shadeHex(color, -34));
       // Mini frayed wool tuft flick sticking out in tangent direction
       ctx.rotate(ang);
       ctx.strokeStyle = shadeHex(color, -20);
@@ -657,7 +716,7 @@ export class BoardRenderer {
         ctx.stroke();
       }
       // Subtle specular tuft dot
-      disc(ctx, -2.4, -2.8, 1.9, 'rgba(255,255,255,0.72)');
+      disc(ctx, -2.4, -2.8, 1.9, rgbaHex('#FFFFFF', isBlocked ? 0.26 : 0.7 + 0.3 * breath));
     }
 
     ctx.restore();
@@ -693,7 +752,8 @@ export class BoardRenderer {
 
       ctx.save();
       ctx.globalAlpha = clamp(1 - Math.pow(t, 2.2), 0, 1);
-      this.strokeYarnCurve(ctx, pts, color, ROPE_VISUAL_RADIUS * 1.9, yarn, palette.isDark, 0.65);
+      const width = ROPE_VISUAL_RADIUS * 1.9;
+      this.strokeYarnCurve(ctx, buildCurvePaths(pts, width, yarn), color, width, yarn, palette.isDark, 0.65);
       ctx.restore();
     }
   }
@@ -788,80 +848,59 @@ export class BoardRenderer {
     // 2. Extracted yarn coils neatly resting along the bottom shelf
     this.drawExtractedTray(ctx, board, theme, palette);
 
-    // 3. Draw every remaining wrap layer strictly from INNERMOST (0) -> OUTERMOST (L-1)!
-    //    Each upper layer naturally casts its 3D contact shadow over lower layers!
+    // 3. Paint each tail WITH its wrap. A pinned tail must never bridge a higher wrap.
     const winGlow = this.winAnimTime > 0 ? Math.max(0, 1 - this.winAnimTime * 0.85) : 0;
-    const baseWidth = ROPE_VISUAL_RADIUS * 2;
-
+    const breath = 0.5 - 0.5 * Math.cos(nowSec * Math.PI);
+    const tops = board.strands.map((s) => getTopRemainingLayerForStrand(board, s.id));
+    const tips = [];
     for (let i = 0; i < remainingLayers.length; i++) {
       const layer = remainingLayers[i];
       const strand = board.strands[layer.strandId];
-      const color = palette.colors[strand.colorIndex % palette.colors.length];
       const curve = getActiveLayerCurve(layer);
-      if (!curve || curve.length < 2) continue;
+      if (curve.length < 2) continue;
 
-      const isDraggingThis = activeDrag && activeDrag.layerId === layer.id;
-      const isFlashingBlocker = this.blockerFlash && this.blockerFlash.layerId === layer.id;
-      const width = baseWidth * (layer.twoStage ? 1.15 : 1.0) * (isDraggingThis ? 1.06 : 1.0);
-      const depthShadow = 0.72 + (i / Math.max(1, remainingLayers.length)) * 0.58;
-
-      let glowColor = null;
-      if (isFlashingBlocker) {
-        glowColor = `rgba(255, 86, 86, ${0.55 * this.blockerFlash.life})`;
-      } else if (isDraggingThis && !activeDrag.wasBlocked) {
-        glowColor = rgbaHex(color, 0.34);
+      const hasTail = tops[strand.id] === layer;
+      const exposed = hasTail && !isLayerBlocked(board, layer);
+      const isDragging = activeDrag?.layerId === layer.id;
+      const depth = remainingLayers.length === 1 ? 1 : i / (remainingLayers.length - 1);
+      const color = depthTint(palette.colors[strand.colorIndex % palette.colors.length], depth);
+      const width = ROPE_VISUAL_RADIUS * 2 * (layer.twoStage ? 1.15 : 1) * (isDragging ? 1.06 : 1);
+      let glow = null;
+      if (this.blockerFlash?.layerId === layer.id) {
+        glow = rgbaHex('#FF5656', 0.55 * this.blockerFlash.life);
+      } else if (isDragging) {
+        glow = strand.snagStrain > 0.1
+          ? rgbaHex('#FF4D4F', 0.42 * strand.snagStrain)
+          : rgbaHex(color, 0.34);
       } else if (winGlow > 0) {
-        glowColor = rgbaHex('#FFDA5C', winGlow * 0.5);
+        glow = rgbaHex('#FFDA5C', winGlow * 0.5);
       }
 
-      this.strokeYarnCurve(ctx, curve, color, width, yarn, palette.isDark, depthShadow, glowColor);
-      this.drawLayerDetailMarker(ctx, layer, color, palette);
-    }
-
-    // 4. Draw protruding free tails & tactile pinchable free ends (线头) sorted by top layer z-order!
-    const activeStrands = [];
-    for (const strand of board.strands) {
-      if (strand.isCompletelyFree) continue;
-      const top = getTopRemainingLayerForStrand(board, strand.id);
-      if (top) activeStrands.push({ strand, top });
-    }
-    activeStrands.sort((a, b) => a.top.order - b.top.order);
-
-    for (const { strand, top } of activeStrands) {
-      const color = palette.colors[strand.colorIndex % palette.colors.length];
-      const isDragging = Boolean(activeDrag && activeDrag.strandId === strand.id);
-      const blocked = isLayerBlocked(board, top);
-
-      // Apply taut vibration jitter when snagging against an upper blocking layer!
-      let tailPts = strand.tailNodes;
-      if (strand.snagStrain > 0.05 && tailPts.length >= 2) {
-        const amp = strand.snagStrain * 2.4;
-        const vib = Math.sin(nowSec * 62) * amp;
-        tailPts = tailPts.map((p, idx) => {
-          if (idx === 0 || idx === tailPts.length - 1) return p;
-          const env = Math.sin((idx / (tailPts.length - 1)) * Math.PI);
-          return { x: p.x + vib * env, y: p.y + vib * 0.65 * env };
+      let tail = hasTail ? strand.tailNodes : null;
+      if (tail && strand.snagStrain > 0.05) {
+        const vib = Math.sin(nowSec * 62) * strand.snagStrain * 2.4;
+        tail = tail.map((p, idx) => {
+          const offset = vib * Math.sin((idx / (tail.length - 1)) * Math.PI);
+          return { x: p.x + offset, y: p.y + offset * 0.65 };
         });
       }
 
-      const tailWidth = baseWidth * (isDragging ? 1.05 : 0.96);
-      const glow = isDragging && strand.snagStrain > 0.1
-        ? `rgba(255, 77, 79, ${0.42 * strand.snagStrain})`
-        : isDragging
-          ? rgbaHex(color, 0.35)
-          : null;
+      // Leave the existing directional marker beneath its outgoing tail at rest.
+      const markerUnderTail = hasTail && layer.requiredDirection && !isDragging;
+      if (markerUnderTail) this.drawLayerDetailMarker(ctx, layer, color, palette);
+      const paths = this.getWrapPaths(layer, curve, tail, width, yarn);
+      this.strokeYarnCurve(ctx, paths, color, width, yarn, palette.isDark,
+        0.8 + depth * 0.4, glow, exposed ? 0.08 + breath * 0.18 : 0);
+      if (!markerUnderTail) this.drawLayerDetailMarker(ctx, layer, color, palette);
+      if (hasTail) tips.push({ strand, layer, color, isDragging, isBlocked: !exposed });
+    }
 
-      this.strokeYarnCurve(ctx, tailPts, color, tailWidth, yarn, palette.isDark, isDragging ? 1.25 : 0.9, glow);
-
-      const isHinted = Boolean(hintPull && hintPull.strandId === strand.id);
-      const isTutorialTarget = Boolean(tutorialGuide && tutorialGuide.strandId === strand.id);
-
-      this.drawFreeEndTip(ctx, strand, top, color, theme, palette, {
-        isDragging,
-        isBlocked: blocked,
-        isHinted,
-        isTutorialTarget,
-        nowSec,
+    // 4. Keep every grip visible at its actual hit position, even when its tail is buried.
+    for (const { strand, layer, color, isDragging, isBlocked } of tips) {
+      this.drawFreeEndTip(ctx, strand, layer, color, theme, palette, {
+        isDragging, isBlocked, nowSec, breath,
+        isHinted: hintPull?.strandId === strand.id,
+        isTutorialTarget: tutorialGuide?.strandId === strand.id,
       });
     }
 
