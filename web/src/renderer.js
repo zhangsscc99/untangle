@@ -11,6 +11,7 @@ import {
   getActiveLayerCurve,
   isLayerBlocked,
   isLayerBuried,
+  isEarlyOnboardingBoard,
 } from './unwind.js';
 import { lerp, clamp, findPolylineIntersection } from './geometry.js';
 
@@ -985,11 +986,336 @@ export class BoardRenderer {
   }
 
   /**
+   * Draw a crisp Canvas 2D padlock badge for blocked/pinned ends on Level 1.
+   */
+  drawLockBadge(ctx, x, y, palette) {
+    ctx.save();
+    ctx.translate(x, y);
+    disc(ctx, 0, 0, 8.2, palette.isDark ? '#272C3F' : '#574E5B');
+    ctx.beginPath();
+    ctx.arc(0, 0, 8.2, 0, Math.PI * 2);
+    ctx.strokeStyle = palette.isDark ? 'rgba(255,255,255,0.45)' : 'rgba(255,255,255,0.88)';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+
+    // Padlock shackle
+    ctx.beginPath();
+    ctx.arc(0, -1.6, 2.5, Math.PI, 0);
+    ctx.strokeStyle = '#F7F3FA';
+    ctx.lineWidth = 1.5;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+
+    // Padlock body
+    ctx.fillStyle = '#F7F3FA';
+    ctx.beginPath();
+    ctx.roundRect(-3.6, -1.2, 7.2, 5.4, 1.4);
+    ctx.fill();
+
+    // Tiny keyhole dot
+    disc(ctx, 0, 1.4, 1.0, '#574E5B');
+    ctx.restore();
+  }
+
+  /**
+   * Draw Level 1 glowing pullable affordances: 3 floating outward arrows + "拖我出去" pill!
+   */
+  drawLevel1PullCallout(ctx, strand, topLayer, palette, nowSec, { showLabel = true } = {}) {
+    const tip = strand.freeEnd;
+    const dir = topLayer.pullDirection || { x: 1, y: 0 };
+    const ang = Math.atan2(dir.y, dir.x);
+    const wave = (nowSec * 1.45) % 1;
+
+    ctx.save();
+    // 3 flowing outward arrows along pullDirection
+    for (let i = 0; i < 3; i++) {
+      const phase = (wave + i / 3) % 1;
+      const distOut = 17 + i * 12 + phase * 6;
+      const ax = tip.x + dir.x * distOut;
+      const ay = tip.y + dir.y * distOut;
+      const alpha = Math.sin(phase * Math.PI) * 0.7 + 0.3;
+
+      ctx.save();
+      ctx.translate(ax, ay);
+      ctx.rotate(ang);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      // Crisp dark/warm outline for legibility
+      ctx.beginPath();
+      ctx.moveTo(-4.2, -5.8);
+      ctx.lineTo(3.6, 0);
+      ctx.lineTo(-4.2, 5.8);
+      ctx.strokeStyle = palette.isDark
+        ? `rgba(18, 22, 34, ${0.72 * alpha})`
+        : `rgba(146, 92, 16, ${0.62 * alpha})`;
+      ctx.lineWidth = 4.6;
+      ctx.stroke();
+
+      // Bright gold/white chevron core
+      ctx.strokeStyle = i === 1
+        ? `rgba(255, 249, 214, ${0.98 * alpha})`
+        : `rgba(255, 206, 68, ${0.98 * alpha})`;
+      ctx.lineWidth = 2.4;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Crisp short callout badge: 「拖我出去」
+    if (showLabel) {
+      let lx;
+      let ly;
+      if (dir.y < -0.55) {
+        // Pulling upward -> place badge cleanly to the right of the tip
+        lx = tip.x + 56;
+        ly = tip.y + 4;
+      } else if (dir.x > 0.45) {
+        // Pulling rightward -> place badge cleanly below the tip
+        lx = tip.x - 6;
+        ly = tip.y + 30;
+      } else {
+        lx = tip.x + 6;
+        ly = tip.y - 28;
+      }
+      lx = clamp(lx, 54, BOARD_W - 54);
+      ly = clamp(ly, 34, 362);
+
+      const bob = Math.sin(nowSec * 4.2) * 2.0;
+      const cy = ly + bob;
+
+      ctx.font = '800 11.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      const label = '拖我出去';
+      const tw = ctx.measureText(label).width;
+      const pw = tw + 18;
+      const ph = 22;
+
+      // Soft drop shadow
+      ctx.fillStyle = 'rgba(72, 42, 16, 0.2)';
+      ctx.beginPath();
+      ctx.roundRect(lx - pw * 0.5, cy - ph * 0.5 + 2, pw, ph, 11);
+      ctx.fill();
+
+      // Warm cream-gold badge pill
+      ctx.fillStyle = palette.isDark ? '#2B2518' : '#FFFBEF';
+      ctx.strokeStyle = '#F0AE24';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.roundRect(lx - pw * 0.5, cy - ph * 0.5, pw, ph, 11);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = palette.isDark ? '#FFE28A' : '#8A4F04';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, lx, cy + 0.5);
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Draw below-finger drag progress HUD (circular progress ring + "还需 N 格" / "松手就抽出!").
+   */
+  drawDragProgressHud(ctx, { pointerPos, completeRatio = 0, releaseReady = false, wrongDirectionSoft = false, palette }) {
+    if (!pointerPos) return;
+    const ratio = clamp(completeRatio, 0, 1);
+    const stepsLeft = Math.max(1, Math.min(3, Math.ceil((1 - ratio) * 3)));
+    const text = wrongDirectionSoft
+      ? '往箭头方向拖'
+      : releaseReady
+        ? '松手就抽出!'
+        : `还需 ${stepsLeft} 格`;
+
+    const belowY = pointerPos.y + 36;
+    const cy = belowY > BOARD_H - 28 ? Math.max(30, pointerPos.y - 36) : belowY;
+    const cx = clamp(pointerPos.x, 68, BOARD_W - 68);
+
+    ctx.save();
+    ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    const textW = ctx.measureText(text).width;
+    const ringR = 9;
+    const padX = 11;
+    const gap = 8;
+    const pillW = padX * 2 + ringR * 2 + gap + textW;
+    const pillH = 28;
+    const left = cx - pillW * 0.5;
+    const top = cy - pillH * 0.5;
+
+    // Pill shadow + surface
+    ctx.fillStyle = 'rgba(20, 18, 22, 0.24)';
+    ctx.beginPath();
+    ctx.roundRect(left, top + 2, pillW, pillH, 14);
+    ctx.fill();
+
+    ctx.fillStyle = palette.isDark ? 'rgba(24, 30, 44, 0.94)' : 'rgba(255, 253, 250, 0.96)';
+    ctx.strokeStyle = wrongDirectionSoft
+      ? '#E89B2D'
+      : releaseReady
+        ? '#2CA58D'
+        : (palette.isDark ? '#475575' : '#E7D4C5');
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.roundRect(left, top, pillW, pillH, 14);
+    ctx.fill();
+    ctx.stroke();
+
+    // Circular progress ring on the left inside pill
+    const rx = left + padX + ringR;
+    const ry = cy;
+    ctx.beginPath();
+    ctx.arc(rx, ry, ringR, 0, Math.PI * 2);
+    ctx.strokeStyle = palette.isDark ? 'rgba(255,255,255,0.16)' : 'rgba(130, 108, 96, 0.2)';
+    ctx.lineWidth = 2.8;
+    ctx.stroke();
+
+    if (ratio > 0.01 && !wrongDirectionSoft) {
+      ctx.beginPath();
+      ctx.arc(rx, ry, ringR, -Math.PI * 0.5, -Math.PI * 0.5 + Math.PI * 2 * ratio);
+      ctx.strokeStyle = releaseReady ? '#2CA58D' : '#F0AE24';
+      ctx.lineWidth = 3.0;
+      ctx.lineCap = 'round';
+      ctx.stroke();
+    }
+
+    if (releaseReady && !wrongDirectionSoft) {
+      ctx.beginPath();
+      ctx.moveTo(rx - 3.2, ry + 0.2);
+      ctx.lineTo(rx - 0.8, ry + 2.8);
+      ctx.lineTo(rx + 3.6, ry - 2.6);
+      ctx.strokeStyle = '#2CA58D';
+      ctx.lineWidth = 1.8;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      ctx.stroke();
+    } else if (!wrongDirectionSoft) {
+      ctx.font = '800 9px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = palette.isDark ? '#F5F7FC' : '#6A5248';
+      ctx.fillText(String(stepsLeft), rx, ry + 0.5);
+    } else {
+      ctx.font = '800 10px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#D97706';
+      ctx.fillText('!', rx, ry + 0.5);
+    }
+
+    // Label text
+    ctx.font = '700 11.5px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = wrongDirectionSoft
+      ? '#C96B10'
+      : releaseReady
+        ? '#1F836F'
+        : (palette.isDark ? '#F2F5FA' : '#524051');
+    ctx.fillText(text, rx + ringR + gap, cy + 0.5);
+    ctx.restore();
+  }
+
+  /**
+   * Draw Level 1 automatic ghost-finger demonstration (2s hand-holding guide).
+   */
+  drawGhostFingerDemo(ctx, demoState, palette) {
+    if (!demoState || !demoState.active || !demoState.fingerPos || demoState.fingerAlpha <= 0.01) return;
+    const { from, fingerPos, fingerPressed, fingerAlpha, phase, visualProgress } = demoState;
+
+    ctx.save();
+    ctx.globalAlpha = clamp(fingerAlpha, 0, 1);
+
+    // Dashed glowing path from start to current ghost finger position
+    if (from && Math.hypot(fingerPos.x - from.x, fingerPos.y - from.y) > 4) {
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(fingerPos.x, fingerPos.y);
+      ctx.strokeStyle = 'rgba(255, 206, 68, 0.85)';
+      ctx.lineWidth = 3.2;
+      ctx.setLineDash([5, 4]);
+      ctx.lineCap = 'round';
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // Touch-down ripple ring when pinching
+    if (fingerPressed) {
+      ctx.beginPath();
+      ctx.arc(fingerPos.x, fingerPos.y, 17, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(255, 213, 79, 0.28)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(240, 174, 36, 0.9)';
+      ctx.lineWidth = 2.0;
+      ctx.stroke();
+    }
+
+    // Stylized Canvas 2D ghost hand/finger pointer anchored with fingertip at (fingerPos.x, fingerPos.y)
+    ctx.save();
+    ctx.translate(fingerPos.x, fingerPos.y);
+    const scale = fingerPressed ? 0.93 : 1.0;
+    ctx.scale(scale, scale);
+
+    // Soft drop shadow
+    ctx.fillStyle = 'rgba(32, 22, 28, 0.26)';
+    ctx.beginPath();
+    ctx.roundRect(-6, 0, 14, 24, 7);
+    ctx.fill();
+
+    // Pointer finger + palm silhouette
+    ctx.fillStyle = '#FFFDF9';
+    ctx.strokeStyle = '#C67D1A';
+    ctx.lineWidth = 2.0;
+    ctx.beginPath();
+    ctx.moveTo(-5.5, 11);
+    ctx.lineTo(-5.5, 2);
+    ctx.arc(0, 2, 5.5, Math.PI, 0, false);
+    ctx.lineTo(5.5, 10);
+    ctx.quadraticCurveTo(13, 11, 13, 18);
+    ctx.lineTo(13, 25);
+    ctx.quadraticCurveTo(13, 31, 6, 31);
+    ctx.lineTo(-4, 31);
+    ctx.quadraticCurveTo(-10, 31, -10, 24);
+    ctx.lineTo(-10, 16);
+    ctx.quadraticCurveTo(-10, 11, -5.5, 11);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+
+    // Subtle fingernail highlight
+    ctx.fillStyle = 'rgba(243, 157, 179, 0.45)';
+    ctx.beginPath();
+    ctx.roundRect(-3.2, -1.2, 6.4, 5.2, 2.6);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.restore();
+
+    // Show below-finger progress HUD during demo pull so players learn how the progress ring works!
+    if (phase === 'pull' && visualProgress > 0.04) {
+      this.drawDragProgressHud(ctx, {
+        pointerPos: { x: fingerPos.x, y: fingerPos.y + 18 },
+        completeRatio: visualProgress,
+        releaseReady: visualProgress >= 0.64,
+        wrongDirectionSoft: false,
+        palette,
+      });
+    }
+  }
+
+  /**
    * Draw a strand's visible free end (线头): plush yarn tassel bead or sleek metallic earbud plug.
    * Buried ends render smaller & dimmed WITHOUT the bright white grip ring!
    */
   drawFreeEndTip(ctx, strand, topLayer, color, theme, palette, opts) {
-    const { isDragging, isBlocked, isBuried = false, isHinted, isTutorialTarget, isRescueTarget = false, isForbidden = false, nowSec, breath } = opts;
+    const {
+      isDragging,
+      isBlocked,
+      isBuried = false,
+      isHinted,
+      isTutorialTarget,
+      isLevel1 = false,
+      isRescueTarget = false,
+      isForbidden = false,
+      nowSec,
+      breath,
+    } = opts;
     const tip = strand.freeEnd;
     const nodes = strand.tailNodes;
     const prev = nodes.length >= 2 ? nodes[nodes.length - 2] : topLayer.exitPoint;
@@ -1011,8 +1337,14 @@ export class BoardRenderer {
       return;
     }
 
+    // Level 1 blocked (pinned) end: visibly dimmed, no glow, crisp lock icon!
+    const isLevel1Locked = isLevel1 && isBlocked;
+    if (isLevel1Locked) {
+      ctx.globalAlpha = 0.56;
+    }
+
     // Gentle pulse when player tapped the middle of the ball (teaching: grab the free ends!)
-    if (this.freeEndPulseMs > 0) {
+    if (this.freeEndPulseMs > 0 && !isLevel1Locked) {
       const k = this.freeEndPulseMs / 650;
       ctx.beginPath();
       ctx.arc(0, 0, 14 + (1 - k) * 14, 0, Math.PI * 2);
@@ -1021,15 +1353,17 @@ export class BoardRenderer {
       ctx.stroke();
     }
 
-    // Breathing highlight ring on Tutorial L1 target or Hint target
-    if (isTutorialTarget || isHinted) {
+    // Breathing white/gold highlight ring on Level 1 pullable target or Hint target
+    if ((isLevel1 && !isBlocked) || isTutorialTarget || isHinted) {
       const pulse = (nowSec * 1.45) % 1;
       ctx.beginPath();
-      ctx.arc(0, 0, 11 + pulse * 14, 0, Math.PI * 2);
+      ctx.arc(0, 0, 12 + pulse * 16, 0, Math.PI * 2);
       ctx.strokeStyle = isHinted
-        ? `rgba(44, 165, 141, ${0.85 * (1 - pulse)})`
-        : rgbaHex(color, 0.85 * (1 - pulse));
-      ctx.lineWidth = 2.6;
+        ? `rgba(44, 165, 141, ${0.88 * (1 - pulse)})`
+        : isLevel1
+          ? `rgba(255, 206, 68, ${0.95 * (1 - pulse)})`
+          : rgbaHex(color, 0.85 * (1 - pulse));
+      ctx.lineWidth = isLevel1 ? 3.2 : 2.6;
       ctx.stroke();
     }
 
@@ -1061,21 +1395,33 @@ export class BoardRenderer {
     disc(ctx, 1, 3, 14, sh);
 
     if (!isBlocked && topLayer.requiredAction !== 'pull_bight') {
-      const halo = ctx.createRadialGradient(0, 0, 10, 0, 0, 18 + breath * 2);
-      halo.addColorStop(0, rgbaHex(color, 0.42 + breath * 0.22));
-      halo.addColorStop(1, rgbaHex(color, 0));
-      disc(ctx, 0, 0, 20, halo);
-      disc(ctx, 0, 0, 12.5 + breath * 0.9, rgbaHex('#FFFFFF', 0.58 + breath * 0.3));
+      if (isLevel1) {
+        // Prominent white/gold breathing halo on Level 1 pullable end
+        const goldHalo = ctx.createRadialGradient(0, 0, 9, 0, 0, 24 + breath * 4);
+        goldHalo.addColorStop(0, `rgba(255, 250, 224, ${0.82 + breath * 0.16})`);
+        goldHalo.addColorStop(0.55, `rgba(255, 206, 68, ${0.52 + breath * 0.25})`);
+        goldHalo.addColorStop(1, 'rgba(255, 206, 68, 0)');
+        disc(ctx, 0, 0, 28, goldHalo);
+        disc(ctx, 0, 0, 13.6 + breath * 1.4, `rgba(255, 253, 240, ${0.78 + breath * 0.22})`);
+      } else {
+        const halo = ctx.createRadialGradient(0, 0, 10, 0, 0, 18 + breath * 2);
+        halo.addColorStop(0, rgbaHex(color, 0.42 + breath * 0.22));
+        halo.addColorStop(1, rgbaHex(color, 0));
+        disc(ctx, 0, 0, 20, halo);
+        disc(ctx, 0, 0, 12.5 + breath * 0.9, rgbaHex('#FFFFFF', 0.58 + breath * 0.3));
+      }
     }
+
+    const drawColor = isLevel1Locked ? shadeHex(color, -26) : color;
 
     if (theme === 'earbud') {
       // Metallic earbud plug oriented outward
       ctx.rotate(ang);
-      ctx.fillStyle = shadeHex(color, -26);
+      ctx.fillStyle = shadeHex(drawColor, -26);
       ctx.beginPath();
       ctx.roundRect(-8, -5.2, 11, 10.4, 3);
       ctx.fill();
-      ctx.fillStyle = color;
+      ctx.fillStyle = drawColor;
       ctx.beginPath();
       ctx.roundRect(-7, -4.0, 9.5, 6.2, 2.4);
       ctx.fill();
@@ -1090,17 +1436,19 @@ export class BoardRenderer {
       ctx.fillStyle = '#4B4F5C';
       ctx.fillRect(7.5, -2.5, 1.2, 5);
     } else {
-      const r = isDragging ? 10.6 : 9.2;
+      const r = isDragging ? 10.6 : isLevel1Locked ? 8.4 : 9.2;
       const showWhiteRing = !isBlocked && topLayer.requiredAction !== 'pull_bight';
-      disc(ctx, 0, 0, r + 2.2, showWhiteRing ? '#FFFDFB' : shadeHex(color, 16));
+      disc(ctx, 0, 0, r + 2.2, showWhiteRing ? '#FFFDFB' : shadeHex(drawColor, isLevel1Locked ? -12 : 16));
       ctx.beginPath();
       ctx.arc(0, 0, r + 2.2, 0, Math.PI * 2);
-      ctx.strokeStyle = shadeHex(color, showWhiteRing ? -32 : -63);
-      ctx.lineWidth = 1.4;
+      ctx.strokeStyle = isLevel1 && showWhiteRing
+        ? '#E6A318'
+        : shadeHex(drawColor, showWhiteRing ? -32 : -63);
+      ctx.lineWidth = isLevel1 && showWhiteRing ? 1.9 : 1.4;
       ctx.stroke();
-      dome(ctx, 0, 0, r, showWhiteRing ? '#FFFDFD' : shadeHex(color, 32), color, shadeHex(color, -34));
+      dome(ctx, 0, 0, r, showWhiteRing ? '#FFFDFD' : shadeHex(drawColor, 18), drawColor, shadeHex(drawColor, -34));
       ctx.rotate(ang);
-      ctx.strokeStyle = shadeHex(color, -20);
+      ctx.strokeStyle = shadeHex(drawColor, -20);
       ctx.lineWidth = 2.0;
       ctx.lineCap = 'round';
       for (const dy of [-2.4, 0, 2.4]) {
@@ -1109,7 +1457,9 @@ export class BoardRenderer {
         ctx.lineTo(r + 4.2, dy * 1.15);
         ctx.stroke();
       }
-      disc(ctx, -2.4, -2.8, 1.9, rgbaHex('#FFFFFF', showWhiteRing ? 0.7 + 0.3 * breath : 0.26));
+      if (!isLevel1Locked) {
+        disc(ctx, -2.4, -2.8, 1.9, rgbaHex('#FFFFFF', showWhiteRing ? 0.7 + 0.3 * breath : 0.26));
+      }
     }
 
     // Golden rescue star badge for `rescue_target`!
@@ -1124,6 +1474,11 @@ export class BoardRenderer {
     }
 
     ctx.restore();
+
+    // Draw crisp lock badge at full opacity over the dimmed Level 1 blocked tip
+    if (isLevel1Locked) {
+      this.drawLockBadge(ctx, tip.x + 9, tip.y - 9, palette);
+    }
   }
 
   /**
@@ -1221,6 +1576,7 @@ export class BoardRenderer {
     activeDrag = null,
     hintPull = null,
     tutorialGuide = null,
+    demoState = null,
     nowSec = 0,
   }) {
     this.ensureBoardCache(theme, palette);
@@ -1350,16 +1706,24 @@ export class BoardRenderer {
     this.drawSpecialTangleOverlays(ctx, board, palette, nowSec, breath);
 
     // 4. Keep every non-buried grip & hitch bight visible at its actual hit position
+    const isLevel1 = (board.modeId || 'classic') === 'classic' && board.levelId === 1;
+    const isEarlyBoard = isEarlyOnboardingBoard(board);
     const rescueTargetId = board.goal?.type === 'rescue_strand' ? board.goal.targetStrandId : null;
     const forbiddenId = board.goal?.type === 'clear_color' ? board.goal.forbiddenStrandId : null;
     for (const { strand, layer, color, isDragging, isBlocked } of tips) {
       this.drawFreeEndTip(ctx, strand, layer, color, theme, palette, {
         isDragging, isBlocked, isBuried: false, nowSec, breath,
+        isLevel1,
         isHinted: hintPull?.strandId === strand.id && hintPull?.action !== 'pull_bight',
         isTutorialTarget: tutorialGuide?.strandId === strand.id,
         isRescueTarget: rescueTargetId === strand.id,
         isForbidden: forbiddenId === strand.id,
       });
+      // Level 1 pullable end: 3 outward floating arrows + "拖我出去" callout badge
+      if (isLevel1 && !isBlocked && !isDragging) {
+        const showLabel = !(demoState && demoState.active && demoState.phase === 'pull');
+        this.drawLevel1PullCallout(ctx, strand, layer, palette, nowSec, { showLabel });
+      }
     }
     for (const { layer, color, isDragging, isBlocked } of bights) {
       this.drawBightHandle(ctx, layer, color, palette, {
@@ -1399,8 +1763,21 @@ export class BoardRenderer {
       ctx.restore();
     }
 
-    // 7. Tutorial Level 1 single minimalist pull gesture
-    if (tutorialGuide) {
+    // 7. Live below-finger drag progress HUD (Level 1-3 onboarding!)
+    if (isEarlyBoard && activeDrag && !activeDrag.wasBlocked && !activeDrag.snagged && activeDrag.pointerPos) {
+      this.drawDragProgressHud(ctx, {
+        pointerPos: activeDrag.pointerPos,
+        completeRatio: activeDrag.completeRatio || 0,
+        releaseReady: Boolean(activeDrag.releaseReady),
+        wrongDirectionSoft: Boolean(activeDrag.wrongDirectionSoft),
+        palette,
+      });
+    }
+
+    // 7b. Level 1 auto-demo ghost finger (takes precedence over static gesture when active)
+    if (demoState && demoState.active) {
+      this.drawGhostFingerDemo(ctx, demoState, palette);
+    } else if (tutorialGuide && !isLevel1) {
       this.drawTutorialPullGesture(ctx, tutorialGuide, nowSec);
     }
 

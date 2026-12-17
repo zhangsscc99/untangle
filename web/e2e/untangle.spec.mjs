@@ -159,6 +159,8 @@ async function sampleCrossing(page, points) {
 
 test('Yarn depth: continuous overpass, two contact edges, cast shadow and buried tail', async ({ page }) => {
   await page.goto(`${baseUrl}/?level=1`);
+  // Skip L1 opening auto-demo so static crossing pixels are sampled cleanly
+  await page.getByTestId('btn-demo-skip').click();
   const state = await page.evaluate(() => window.__UNTANGLE__.getState());
   const { x, y } = state.layers[0].snagPoint;
   const center = [Math.round(x), Math.round(y)];
@@ -197,9 +199,12 @@ test('Level 1 tutorial: pulling pinned end snags; pulling outer free end unwinds
 
   await expect(page.getByTestId('game-canvas')).toBeVisible();
   await expect(page.getByTestId('level-badge')).toHaveText('第 1 关');
-  await expect(page.getByTestId('layers-count')).toHaveText('2');
-  await expect(page.getByTestId('mechanic-tip')).toContainText('捏住外层发光线头往外抽');
+  await expect(page.getByTestId('mechanic-tip')).toContainText('按住发光的线头，往箭头方向拖出去');
   await expect(page.getByTestId('win-overlay')).toBeHidden();
+
+  // Skip L1 auto-demo here to verify full manual 2-layer snag + unwind + pixel diff flow
+  await page.getByTestId('btn-demo-skip').click();
+  await expect(page.getByTestId('layers-count')).toHaveText('2');
 
   const init = await page.evaluate(() => window.__UNTANGLE__.getState());
   expect(init.bootLoadMs).toBeLessThan(300);
@@ -653,4 +658,74 @@ test('Variety E2E 4 — Diamond Non-LIFO Trap (L6) & Spinning Spiral Ball (L25) 
   const afterSpin = await page.evaluate(() => window.__UNTANGLE__.getState());
   expect(afterSpin.remainingLayers).toBe(init25.remainingLayers - 1);
   expect(Math.abs(afterSpin.coreSpinAngle)).toBeGreaterThan(0.2);
+});
+
+test('Level 1 onboarding: 2s auto-demo extracts layer 2->1 (blocking input), 40px pull clears 1->0 to WIN, locked end tap is inert & error-free', async ({ page }) => {
+  const consoleErrors = [];
+  const pageErrors = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.goto(baseUrl, { waitUntil: 'domcontentloaded' });
+  await page.evaluate(() => localStorage.clear());
+  await page.reload({ waitUntil: 'domcontentloaded' });
+
+  await expect(page.getByTestId('level-badge')).toHaveText('第 1 关');
+  await expect(page.getByTestId('mechanic-tip')).toHaveText(/按住发光的线头，往箭头方向拖出去/);
+  await expect(page.getByTestId('demo-status-pill')).toBeVisible();
+
+  // 1. Immediately after load: demo is active and starts at 2 layers
+  const duringDemo = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(duringDemo.demoActive).toBe(true);
+  expect(duringDemo.remainingLayers).toBe(2);
+
+  // Clicking on the canvas while demo is active must be intercepted (no errors, no crash)
+  const lockedDuringDemo = duringDemo.strands.find((s) => s.blocked);
+  const lockedClient0 = await page.evaluate((pt) => window.__UNTANGLE__.boardToClient(pt.x, pt.y), lockedDuringDemo.freeEnd);
+  await page.mouse.click(lockedClient0.x, lockedClient0.y);
+
+  // 2. Wait for the 2s auto-demo to complete -> remainingLayers drops 2 -> 1!
+  await expect(page.getByTestId('layers-count')).toHaveText('1', { timeout: 5000 });
+  await expect(page.locator('#app')).toHaveAttribute('data-demo-active', 'false', { timeout: 5000 });
+
+  const afterDemo = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(afterDemo.demoActive).toBe(false);
+  expect(afterDemo.openingDemoCompleted).toBe(true);
+  expect(afterDemo.remainingLayers).toBe(1);
+  expect(afterDemo.status).toBe('playing');
+
+  // 3. Player drags the remaining glowing free end ONLY 40px along its arrow direction and releases -> WIN (1 -> 0)!
+  const glowingStrand = afterDemo.strands.find((s) => !s.isCompletelyFree && !s.blocked);
+  expect(glowingStrand).toBeTruthy();
+  await pullFreeEndWithRealMouse(page, glowingStrand.id, 40);
+
+  await expect(page.getByTestId('layers-count')).toHaveText('0');
+  await expect(page.getByTestId('win-overlay')).toBeVisible();
+  await expect(page.locator('#app')).toHaveAttribute('data-state', 'won');
+  await expect(page.locator('#win-stars .star.earned')).toHaveCount(3);
+
+  // 4. Verify clicking a blocked (locked) free end on L1 (2-layer state after skip) does nothing and throws zero errors
+  await page.getByTestId('btn-win-retry').click();
+  await page.getByTestId('btn-demo-skip').click();
+  await expect(page.getByTestId('layers-count')).toHaveText('2');
+  const twoLayer = await page.evaluate(() => window.__UNTANGLE__.getState());
+  const pinnedEnd = twoLayer.strands.find((s) => s.blocked);
+  expect(pinnedEnd).toBeTruthy();
+  const pinnedClient = await page.evaluate((pt) => window.__UNTANGLE__.boardToClient(pt.x, pt.y), pinnedEnd.freeEnd);
+  await page.mouse.click(pinnedClient.x, pinnedClient.y);
+
+  const afterClickPinned = await page.evaluate(() => window.__UNTANGLE__.getState());
+  expect(afterClickPinned.remainingLayers).toBe(2);
+  expect(afterClickPinned.status).toBe('playing');
+  await expect(page.getByTestId('win-overlay')).toBeHidden();
+
+  // 5. Verify Level 2 shows the lightweight opening tip
+  await page.goto(`${baseUrl}/?level=2`, { waitUntil: 'domcontentloaded' });
+  await expect(page.getByTestId('level-badge')).toHaveText('第 2 关');
+  await expect(page.getByTestId('mechanic-tip')).toContainText('先抽发光的那根，被压住的抽不动');
+
+  expect(consoleErrors).toEqual([]);
+  expect(pageErrors).toEqual([]);
 });

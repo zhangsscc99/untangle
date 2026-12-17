@@ -33,6 +33,12 @@ export const UNWIND_CONFIG = {
   tailInitialLength: 36,
   minPullRatioToComplete: 0.92,
   releaseCompleteRatio: 0.72,
+  // Relaxed onboarding thresholds for Classic L1-3
+  earlyLevelsMaxId: 3,
+  earlyMinPullRatioToComplete: 0.55,
+  earlyReleaseCompleteRatio: 0.35,
+  earlyDirectionToleranceDeg: 60,
+  earlyDirectionMinCos: Math.cos((60 * Math.PI) / 180), // 0.5 (±60 deg cone)
   blockedMaxSlack: 13,
   snagCinchPullDist: 34,
   cinchStepIncrement: 0.34,
@@ -202,14 +208,14 @@ export const TWIST_INFO = {
     name: '初抽外层',
     badge: '入门',
     category: 'tangle',
-    tip: '捏住外层发光线头往外抽，一层层解开毛线团。',
+    tip: '按住发光的线头，往箭头方向拖出去',
   },
   cross_weave: {
     id: 'cross_weave',
     name: '三股跨压',
     badge: '跨压',
     category: 'tangle',
-    tip: '观察压叠阴影，先抽压在最上面的跨带线。',
+    tip: '先抽发光的那根，被压住的抽不动',
   },
   twist_helix: {
     id: 'twist_helix',
@@ -665,11 +671,11 @@ export const CHAPTERS = [
 export const MECHANIC_INFO = {
   pull_end: {
     label: '抽线头',
-    tip: '捏住外层发光线头往外抽，一层层解开毛线团。',
+    tip: '按住发光的线头，往箭头方向拖出去',
   },
   cross_strap: {
     label: '跨压互缠',
-    tip: '观察压叠阴影，先抽压在最上面的跨线。',
+    tip: '先抽发光的那根，被压住的抽不动',
   },
   twist: {
     label: '拧麻花',

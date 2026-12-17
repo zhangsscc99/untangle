@@ -900,6 +900,7 @@ export function createBoardState(level) {
 
   const board = {
     levelId: level.id,
+    modeId: level.modeId || 'classic',
     tangleType: level.tangleType || level.wrapKind || 'coil',
     newTwist: level.newTwist || null,
     goal: level.goal ? { ...level.goal, targetStrandIds: level.goal.targetStrandIds ? [...level.goal.targetStrandIds] : undefined } : { type: 'clear_all', desc: '抽清全部缠层' },
@@ -1176,6 +1177,40 @@ export function hitTestInteractables(board, x, y, radius = HIT_RADIUS) {
 }
 
 /**
+ * Whether this board belongs to the relaxed early onboarding levels (Classic L1-3).
+ */
+export function isEarlyOnboardingBoard(board) {
+  return Boolean(
+    board &&
+    (board.modeId || 'classic') === 'classic' &&
+    board.levelId >= 1 &&
+    board.levelId <= UNWIND_CONFIG.earlyLevelsMaxId
+  );
+}
+
+/**
+ * Effective pull completion thresholds & direction tolerance for a board.
+ * Classic L1-3 use relaxed thresholds (release <= 0.35, auto <= 0.55, ±60° cone);
+ * L4+ and other modes preserve original thresholds.
+ */
+export function getBoardPullThresholds(board) {
+  if (isEarlyOnboardingBoard(board)) {
+    return {
+      minPullRatioToComplete: UNWIND_CONFIG.earlyMinPullRatioToComplete,
+      releaseCompleteRatio: UNWIND_CONFIG.earlyReleaseCompleteRatio,
+      directionMinCos: UNWIND_CONFIG.earlyDirectionMinCos,
+      isEarly: true,
+    };
+  }
+  return {
+    minPullRatioToComplete: UNWIND_CONFIG.minPullRatioToComplete,
+    releaseCompleteRatio: UNWIND_CONFIG.releaseCompleteRatio,
+    directionMinCos: UNWIND_CONFIG.directionalMaxCos,
+    isEarly: false,
+  };
+}
+
+/**
  * Start a pull interaction on a strand's free end or bight ear.
  */
 export function beginPull(board, strandId, pointerX, pointerY, grabKind = 'free_end') {
@@ -1195,6 +1230,7 @@ export function beginPull(board, strandId, pointerX, pointerY, grabKind = 'free_
     grabKind, // 'free_end' | 'bight'
     startX: pointerX,
     startY: pointerY,
+    pointerPos: { x: pointerX, y: pointerY },
     startFreeEnd: startHandle,
     wasBlocked: blockInfo !== null,
     blockReason: blockInfo ? blockInfo.reason : null,
@@ -1202,11 +1238,29 @@ export function beginPull(board, strandId, pointerX, pointerY, grabKind = 'free_
     snagged: false,
     cinchTriggered: false,
     wrongDirection: false,
+    wrongDirectionSoft: false,
     unwound: false,
     halfUnwound: false,
     maxEffort: 0,
     lastProgress: top.basePullProgress || 0,
+    stageProgress: 0,
+    completeRatio: 0,
+    releaseReady: false,
   };
+}
+
+/**
+ * Cleanly cancel an active pull and retract the strand back to its resting pose without completing.
+ */
+export function retractActivePull(board, dragSession) {
+  if (!dragSession || dragSession.unwound) return;
+  const strand = board.strands[dragSession.strandId];
+  const layer = board.layerById[dragSession.layerId];
+  if (!strand || !layer || layer.unwound) return;
+  layer.pullProgress = layer.basePullProgress || 0;
+  strand.snagStrain = 0;
+  refreshStrandRestPose(board, strand);
+  separateFreeEnds(board);
 }
 
 function findSnagContactPoint(layer, blocker) {
@@ -1403,6 +1457,8 @@ export function updatePull(board, dragSession, pointerX, pointerY) {
 
   const rawPtr = { x: pointerX, y: pointerY };
   const clampedPtr = clampToBoard(pointerX, pointerY, 12);
+  dragSession.pointerPos = { x: clampedPtr.x, y: clampedPtr.y };
+  const thresholds = getBoardPullThresholds(board);
 
   // CASE A: Hard blocking conditions (buried / choked / threaded / braid / pinned / twist over-tighten / forbidden color)
   const blockInfo = getBlockReason(board, layer);
@@ -1493,7 +1549,11 @@ export function updatePull(board, dragSession, pointerX, pointerY) {
     const liveMouth = getLayerLiveMouth(layer);
     strand.tailNodes = buildTailNodes(liveMouth, strand.freeEnd, toEyelet, clamp(0.4 + progress * 0.5, 0, 0.95), 1);
 
-    if (progress >= UNWIND_CONFIG.minPullRatioToComplete) {
+    dragSession.stageProgress = progress;
+    dragSession.completeRatio = clamp(progress / thresholds.minPullRatioToComplete, 0, 1);
+    dragSession.releaseReady = progress >= thresholds.releaseCompleteRatio;
+
+    if (progress >= thresholds.minPullRatioToComplete) {
       const { slipAnim, extraSlipAnims } = completeLayerUnwind(board, strand, layer);
       dragSession.unwound = true;
       return {
@@ -1531,7 +1591,11 @@ export function updatePull(board, dragSession, pointerX, pointerY) {
     layer.pullProgress = progress;
     recomputeStrandLengths(board, strand);
 
-    if (progress >= UNWIND_CONFIG.minPullRatioToComplete) {
+    dragSession.stageProgress = progress;
+    dragSession.completeRatio = clamp(progress / thresholds.minPullRatioToComplete, 0, 1);
+    dragSession.releaseReady = progress >= thresholds.releaseCompleteRatio;
+
+    if (progress >= thresholds.minPullRatioToComplete) {
       const { slipAnim, extraSlipAnims } = completeLayerUnwind(board, strand, layer);
       dragSession.unwound = true;
       return {
@@ -1624,7 +1688,41 @@ export function updatePull(board, dragSession, pointerX, pointerY) {
   }
 
   dragSession.wrongDirection = false;
+  dragSession.wrongDirectionSoft = false;
   strand.snagStrain = 0;
+
+  // Early onboarding levels (L1-3): ±60° direction tolerance; wrong direction rebounds elastically without failure or snag!
+  const pullAlign = dragDist > 1e-3
+    ? (startVecX * layer.pullDirection.x + startVecY * layer.pullDirection.y) / dragDist
+    : 1;
+  if (thresholds.isEarly && !layer.requiredDirection && !board.sideConstraint && dragDist > 10 && pullAlign < thresholds.directionMinCos) {
+    dragSession.wrongDirectionSoft = true;
+    dragSession.stageProgress = 0;
+    dragSession.completeRatio = 0;
+    dragSession.releaseReady = false;
+    const dragDir = normalize(startVecX, startVecY);
+    const softGive = Math.min(14, dragDist * 0.28);
+    strand.freeEnd = clampToBoard(
+      dragSession.startFreeEnd.x + dragDir.x * softGive,
+      dragSession.startFreeEnd.y + dragDir.y * softGive,
+      16
+    );
+    layer.pullProgress = layer.basePullProgress || 0;
+    recomputeStrandLengths(board, strand);
+    strand.tailNodes = buildTailNodes(layer.exitPoint, strand.freeEnd, dragDir, 0.55, strand.id % 2 === 0 ? 1 : -1);
+    return {
+      event: 'elastic_rebound',
+      unwound: false,
+      snagged: false,
+      cinched: false,
+      wrongDirectionSoft: true,
+      progress: layer.pullProgress,
+      completeRatio: 0,
+      releaseReady: false,
+      coiledLength: strand.coiledLength,
+      freeLength: strand.freeLength,
+    };
+  }
 
   const core = layer.coreCenter;
   const startDistCore = dist(dragSession.startFreeEnd, core);
@@ -1642,10 +1740,15 @@ export function updatePull(board, dragSession, pointerX, pointerY) {
 
   const outwardEffort = layer.requiredDirection
     ? Math.max(0, dirProj)
-    : Math.max(radialGain, dirProj * 0.95, mouthExtension * 0.88, sideGain * 0.92);
+    : thresholds.isEarly && pullAlign >= thresholds.directionMinCos
+      ? Math.max(radialGain, dirProj, dragDist * 0.85, mouthExtension * 0.88, sideGain * 0.92)
+      : Math.max(radialGain, dirProj * 0.95, mouthExtension * 0.88, sideGain * 0.92);
 
   const threshold = getPullThreshold(layer, 'free_end');
   const rawStageProgress = clamp(outwardEffort / threshold, 0, 1);
+  dragSession.stageProgress = rawStageProgress;
+  dragSession.completeRatio = clamp(rawStageProgress / thresholds.minPullRatioToComplete, 0, 1);
+  dragSession.releaseReady = rawStageProgress >= thresholds.releaseCompleteRatio;
 
   // Handle two-pull heavy layer (`double_pull_heavy`) with strict length conservation!
   const isFirstHalf = Boolean(layer.requiresTwoPulls && layer.doublePullStage === 0);
@@ -1686,7 +1789,7 @@ export function updatePull(board, dragSession, pointerX, pointerY) {
   strand.tailNodes = buildTailNodes(liveMouth, strand.freeEnd, mouthToPtrDir, tautness, strand.id % 2 === 0 ? 1 : -1);
 
   // Stage 1 completion for two-pull heavy layer!
-  if (isFirstHalf && rawStageProgress >= UNWIND_CONFIG.minPullRatioToComplete) {
+  if (isFirstHalf && rawStageProgress >= thresholds.minPullRatioToComplete) {
     layer.doublePullStage = 1;
     layer.basePullProgress = 0.45;
     layer.pullProgress = 0.45;
@@ -1709,7 +1812,7 @@ export function updatePull(board, dragSession, pointerX, pointerY) {
   }
 
   // Full completion!
-  if (!isFirstHalf && rawStageProgress >= UNWIND_CONFIG.minPullRatioToComplete) {
+  if (!isFirstHalf && rawStageProgress >= thresholds.minPullRatioToComplete) {
     const { slipAnim, extraSlipAnims } = completeLayerUnwind(board, strand, layer);
     dragSession.unwound = true;
     return {
@@ -1733,6 +1836,8 @@ export function updatePull(board, dragSession, pointerX, pointerY) {
     snagged: false,
     cinched: false,
     progress,
+    completeRatio: dragSession.completeRatio,
+    releaseReady: dragSession.releaseReady,
     coiledLength: strand.coiledLength,
     freeLength: strand.freeLength,
   };
@@ -1767,7 +1872,8 @@ export function endPull(board, dragSession) {
     ? layer.pullProgress / 0.45
     : (layer.pullProgress - baseProg) / Math.max(0.05, 1 - baseProg);
 
-  if (!dragSession.wasBlocked && !dragSession.wrongDirection && !dragSession.snagged && stageProg >= UNWIND_CONFIG.releaseCompleteRatio) {
+  const thresholds = getBoardPullThresholds(board);
+  if (!dragSession.wasBlocked && !dragSession.wrongDirection && !dragSession.wrongDirectionSoft && !dragSession.snagged && stageProg >= thresholds.releaseCompleteRatio) {
     if (isFirstHalf) {
       layer.doublePullStage = 1;
       layer.basePullProgress = 0.45;

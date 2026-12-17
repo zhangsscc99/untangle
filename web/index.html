@@ -141,13 +141,20 @@
     <!-- Coach-mark tip (Tutorial & First-Mechanic intro only) -->
     <div id="mechanic-tip" class="mechanic-tip hidden" data-testid="mechanic-tip">
       <span id="mechanic-tip-tag" class="tip-tag">教学</span>
-      <span id="mechanic-tip-text" class="tip-text">捏住外层发光线头往外抽，一层层解开毛线团。</span>
+      <span id="mechanic-tip-text" class="tip-text">按住发光的线头，往箭头方向拖出去</span>
     </div>
 
     <!-- Main Tactile Board -->
     <main class="board-stage">
       <div id="board-frame" class="board-frame">
         <canvas id="game-canvas" data-testid="game-canvas"></canvas>
+
+        <!-- Level 1 Onboarding Auto-Demo Controls (only shown on Level 1) -->
+        <div id="demo-controls" class="demo-controls hidden" data-testid="demo-controls">
+          <span id="demo-status-pill" class="demo-status-pill hidden" data-testid="demo-status-pill">演示中…</span>
+          <button id="btn-demo-skip" class="demo-chip-btn hidden" type="button" data-testid="btn-demo-skip">跳过</button>
+          <button id="btn-demo-replay" class="demo-chip-btn hidden" type="button" data-testid="btn-demo-replay">重看演示</button>
+        </div>
 
         <!-- In-board transient toast -->
         <div id="board-toast" class="board-toast hidden" data-testid="board-toast" aria-live="polite"></div>

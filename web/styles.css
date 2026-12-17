@@ -1329,6 +1329,56 @@ body.theme-dark .stat-combo {
   flex-shrink: 0;
 }
 
+/* Level 1 Auto-Demo Controls */
+.demo-controls {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.demo-status-pill {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 245, 214, 0.94);
+  border: 1px solid #F0AE24;
+  color: #8A4F04;
+  font-size: 11px;
+  font-weight: 700;
+  box-shadow: 0 3px 10px rgba(138, 79, 4, 0.14);
+  pointer-events: none;
+}
+
+.demo-chip-btn {
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--text-main);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(42, 34, 24, 0.12);
+  transition: transform 0.1s ease;
+}
+
+.demo-chip-btn:active {
+  transform: scale(0.94);
+}
+
+body.theme-dark .demo-status-pill {
+  background: rgba(43, 37, 24, 0.94);
+  color: #FFE28A;
+}
+
+body.theme-dark .demo-chip-btn {
+  background: rgba(31, 38, 56, 0.92);
+  color: #F2F5FA;
+}
+
 @media (max-height: 740px) {
   .app-shell { gap: 5px; }
   .mode-tab { height: 32px; }

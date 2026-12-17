@@ -75,6 +75,17 @@ import {
 } from './revive.js';
 import { SoundEngine } from './audio.js';
 import { BoardRenderer } from './renderer.js';
+import {
+  createOnboardDemoState,
+  isLevel1Onboarding,
+  isLevel2Tip,
+  shouldBlockPlayerInput,
+  startOnboardDemo,
+  cancelOnboardDemo,
+  stepOnboardDemo,
+  tickOnboardIdle,
+  resetOnboardIdle,
+} from './onboard.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -116,6 +127,10 @@ const dom = {
   mechanicTip: $('mechanic-tip'),
   mechanicTipTag: $('mechanic-tip-tag'),
   mechanicTipText: $('mechanic-tip-text'),
+  demoControls: $('demo-controls'),
+  demoStatusPill: $('demo-status-pill'),
+  btnDemoSkip: $('btn-demo-skip'),
+  btnDemoReplay: $('btn-demo-replay'),
   boardToast: $('board-toast'),
   winOverlay: $('win-overlay'),
   winEyebrow: $('win-eyebrow'),
@@ -200,6 +215,8 @@ const state = {
   lastEvent: null,
   lastSnagAudioMs: 0,
   lastSnagToastMs: 0,
+  lastElasticToastMs: 0,
+  demo: createOnboardDemoState(),
   bootLoadMs: 0,
   startTimeMs: 0,
   hintPull: null,
@@ -272,6 +289,18 @@ function syncBoardLockUI() {
     state.activeDrag = null;
     state.pointerId = null;
   }
+}
+
+function syncDemoControlsUI() {
+  const showBar = isLevel1Onboarding(state.modeId, state.level) && state.session?.status === 'playing';
+  const active = Boolean(state.demo?.active);
+  dom.app.dataset.demoActive = String(active);
+  if (!dom.demoControls) return;
+  dom.demoControls.classList.toggle('hidden', !showBar);
+  if (!showBar) return;
+  dom.demoStatusPill.classList.toggle('hidden', !active);
+  dom.btnDemoSkip.classList.toggle('hidden', !active);
+  dom.btnDemoReplay.classList.toggle('hidden', active);
 }
 
 function resizeCanvas() {
@@ -430,7 +459,9 @@ function updateStatsUI() {
   // Near-win encouragement banner (only after real progress, not on L1 start with 2 layers)
   const nearThreshold = ev.totalLayers <= 2 ? 1 : 2;
   if (!ev.isCleared && rem > 0 && rem <= nearThreshold && s.status === 'playing') {
-    dom.nearWinBanner.textContent = `快散开了！还差 ${rem} 层缠绕`;
+    dom.nearWinBanner.textContent = isLevel1Onboarding(state.modeId, state.level)
+      ? '就差最后 1 根！拖出去就过关'
+      : `快散开了！还差 ${rem} 层缠绕`;
     dom.nearWinBanner.classList.remove('hidden');
   } else {
     dom.nearWinBanner.classList.add('hidden');
@@ -441,7 +472,7 @@ function updateStatsUI() {
   const hCheck = canUseHint(s, nowMs);
   if (state.modeId === 'zen' || s.isTutorial) {
     dom.hintBtnLabel.textContent = '提示(免费)';
-    dom.btnHint.disabled = s.status !== 'playing';
+    dom.btnHint.disabled = s.status !== 'playing' || shouldBlockPlayerInput(state.demo);
   } else if (!hCheck.allowed && hCheck.reason === 'cooldown') {
     dom.hintBtnLabel.textContent = `冷却 ${hCheck.cooldownSec}s`;
     dom.btnHint.disabled = true;
@@ -508,10 +539,19 @@ function loadModeBoard(modeId, options = {}) {
   state.lastEvent = null;
   state.hintPull = null;
   state.hintUntilMs = 0;
+  state.demo = createOnboardDemoState();
   state.startTimeMs = performance.now();
   state.lastUrgentSec = -1;
   rewardGate.reset();
   renderer.clearEffects();
+
+  // Level 1 auto-demo: 2s ghost finger pulls out the outer glowing layer (2 -> 1), then player pulls the rest!
+  if (isLevel1Onboarding(modeId, lv)) {
+    startOnboardDemo(state.demo, state.board, { mode: 'extract', isOpening: true });
+  } else if (isLevel2Tip(modeId, lv)) {
+    // Lightweight, non-blocking Level 2 opening tip
+    showBoardToast('先抽发光的那根，被压住的抽不动', 2600);
+  }
 
   dom.winOverlay.classList.add('hidden');
   dom.failOverlay.classList.add('hidden');
@@ -523,6 +563,7 @@ function loadModeBoard(modeId, options = {}) {
   updateHeaderAndTip();
   updateStatsUI();
   syncBoardLockUI();
+  syncDemoControlsUI();
 
   // Render first frame synchronously so first paint is immediate (< 300ms budget!)
   renderer.render({
@@ -532,6 +573,7 @@ function loadModeBoard(modeId, options = {}) {
     activeDrag: null,
     hintPull: null,
     tutorialGuide: getActiveTutorialGuide(),
+    demoState: state.demo,
     nowSec: performance.now() * 0.001,
   });
 
@@ -775,12 +817,41 @@ function updateRewardGateUI() {
   }
 }
 
-function settleUnwindMove(unwoundResult) {
+function settleUnwindMove(unwoundResult, { fromDemo = false } = {}) {
   const s = state.session;
   const layersBefore = state.evalInfo.remainingLayers;
   state.evalInfo = evaluateBoardState(state.board);
   const layersAfter = state.evalInfo.remainingLayers;
   const isHalf = Boolean(unwoundResult.halfUnwound);
+
+  if (fromDemo) {
+    state.lastSnagged = false;
+    state.lastCinched = false;
+    state.lastEvent = 'demo_unwound';
+    state.hintPull = null;
+    state.hintUntilMs = 0;
+
+    if (unwoundResult.slipAnim) {
+      renderer.addSlipAnimation(unwoundResult.slipAnim);
+      if (Array.isArray(unwoundResult.extraSlipAnims)) {
+        for (const extra of unwoundResult.extraSlipAnims) {
+          renderer.addSlipAnimation(extra);
+        }
+      }
+      const ep = unwoundResult.slipAnim.exitPoint;
+      renderer.spawnFloatingText(ep.x, ep.y - 16, '演示完成！轮到你啦', '#2CA58D');
+    }
+    sound.playUnwindSlip(layersAfter, 1, save.theme);
+    showBoardToast('轮到你啦！按住发光的线头，往箭头方向拖出去', 2600);
+    bumpElement(dom.statLayersPill);
+    updateStatsUI();
+    syncDemoControlsUI();
+    if (state.evalInfo.isCleared) {
+      s.status = 'won';
+      handleWin();
+    }
+    return;
+  }
 
   const outcome = applyPullResult(s, {
     layersBefore,
@@ -794,6 +865,7 @@ function settleUnwindMove(unwoundResult) {
   });
 
   state.hasUnwoundOnce = true;
+  resetOnboardIdle(state.demo);
   state.lastSnagged = false;
   state.lastCinched = false;
   state.lastEvent = unwoundResult.event || (isHalf ? 'half_unwound' : 'unwound');
@@ -835,6 +907,7 @@ function settleUnwindMove(unwoundResult) {
 
   bumpElement(dom.statLayersPill);
   updateStatsUI();
+  syncDemoControlsUI();
 
   if (outcome.cleared) {
     handleWin();
@@ -904,7 +977,7 @@ function settleSnagCinch(snagResult) {
 // Pointer Input: Pinch & Pull Visible Free Ends, Hitch Bights, & Thread-Back
 // =========================================================================
 function onPointerDown(ev) {
-  if (!state.session || state.session.status !== 'playing' || isBoardLocked()) return;
+  if (!state.session || state.session.status !== 'playing' || isBoardLocked() || shouldBlockPlayerInput(state.demo)) return;
   if (state.pointerId !== null) return;
 
   const pt = renderer.screenToBoard(ev.clientX, ev.clientY);
@@ -914,7 +987,12 @@ function onPointerDown(ev) {
     // Player touched the tangled core body instead of a visible free end or bight -> guide them!
     renderer.pulseAllFreeEnds();
     sound.playBlocked();
-    showBoardToast('请捏住外露的发光线头或活结弯环操作！', 1400);
+    showBoardToast(
+      isLevel1Onboarding(state.modeId, state.level)
+        ? '按住发光的线头，往箭头方向拖出去'
+        : '请捏住外露的发光线头或活结弯环操作！',
+      1400
+    );
     return;
   }
 
@@ -950,12 +1028,26 @@ function onPointerDown(ev) {
   } catch {
     // synthetic mouse events in headless browsers may not support pointer capture
   }
-  sound.playGrab(save.theme);
+
+  if (drag.wasBlocked && isLevel1Onboarding(state.modeId, state.level)) {
+    // Immediate clear explanation when tapping a locked/pinned end on Level 1
+    const tip = hit.freeEnd || hit.pos || pt;
+    renderer.triggerSnagFeedback(tip.x, tip.y, drag.blockerLayerId, false);
+    renderer.pulseAllFreeEnds();
+    renderer.spawnFloatingText(tip.x, tip.y - 14, '被压住了!', '#D97706');
+    showBoardToast('这根被压住了，先拖发光的那根！', 1700);
+    sound.playBlocked();
+  } else {
+    if (!drag.wasBlocked) {
+      resetOnboardIdle(state.demo);
+    }
+    sound.playGrab(save.theme);
+  }
 }
 
 function onPointerMove(ev) {
   if (!state.activeDrag || ev.pointerId !== state.pointerId) return;
-  if (!state.session || state.session.status !== 'playing' || isBoardLocked()) return;
+  if (!state.session || state.session.status !== 'playing' || isBoardLocked() || shouldBlockPlayerInput(state.demo)) return;
 
   const pt = renderer.screenToBoard(ev.clientX, ev.clientY);
   const res = updatePull(state.board, state.activeDrag, pt.x, pt.y);
@@ -970,6 +1062,19 @@ function onPointerMove(ev) {
   if (res.event === 'snag_cinch') {
     settleSnagCinch(res);
     return;
+  }
+
+  if (res.event === 'elastic_rebound') {
+    const now = performance.now();
+    if (now - state.lastElasticToastMs > 1600) {
+      showBoardToast('往箭头方向拖出去哦', 1400);
+      state.lastElasticToastMs = now;
+    }
+    return;
+  }
+
+  if (res.event === 'pulling' && (res.progress || 0) > 0.05) {
+    resetOnboardIdle(state.demo);
   }
 
   if (res.snagged) {
@@ -1003,6 +1108,11 @@ function onPointerMove(ev) {
 
 function onPointerUp(ev) {
   if (!state.activeDrag || ev.pointerId !== state.pointerId) return;
+  if (shouldBlockPlayerInput(state.demo)) {
+    state.activeDrag = null;
+    state.pointerId = null;
+    return;
+  }
   const drag = state.activeDrag;
   state.activeDrag = null;
   state.pointerId = null;
@@ -1193,6 +1303,7 @@ function handleNext() {
 }
 
 function handleHintClick() {
+  if (shouldBlockPlayerInput(state.demo)) return;
   const nowMs = performance.now();
   const res = consumeHint(state.session, nowMs);
   if (!res.ok) {
@@ -1204,6 +1315,23 @@ function handleHintClick() {
   if (rec) {
     state.hintPull = rec;
     state.hintUntilMs = nowMs + HINT_CONFIG.durationMs;
+
+    // Level 1 free hint: directly demonstrate (or complete outer layer) with ghost finger!
+    if (isLevel1Onboarding(state.modeId, state.level)) {
+      const rem = state.evalInfo ? state.evalInfo.remainingLayers : 0;
+      const mode = rem > 1 ? 'extract' : 'preview';
+      startOnboardDemo(state.demo, state.board, { mode, isReplay: true });
+      syncDemoControlsUI();
+      showBoardToast(
+        mode === 'extract'
+          ? '免费提示：已为你演示并抽出最外层！'
+          : '免费提示：按住发光的线头，跟着箭头拖出去！',
+        2200
+      );
+      updateStatsUI();
+      return;
+    }
+
     const actionLabel = rec.action === 'pull_bight'
       ? '已高亮可抽的活结弯环耳！'
       : rec.action === 'thread_back'
@@ -1340,6 +1468,36 @@ function wireEvents() {
 
   dom.btnRestart.addEventListener('click', handleRestart);
   dom.btnHint.addEventListener('click', handleHintClick);
+  if (dom.btnDemoSkip) {
+    dom.btnDemoSkip.addEventListener('click', () => {
+      cancelOnboardDemo(state.demo, state.board);
+      state.evalInfo = evaluateBoardState(state.board);
+      syncDemoControlsUI();
+      updateStatsUI();
+      if (state.board) {
+        renderer.render({
+          board: state.board,
+          theme: save.theme,
+          palette: getCurrentPalette(),
+          activeDrag: null,
+          hintPull: state.hintPull,
+          tutorialGuide: getActiveTutorialGuide(),
+          demoState: state.demo,
+          nowSec: performance.now() * 0.001,
+        });
+      }
+    });
+  }
+  if (dom.btnDemoReplay) {
+    dom.btnDemoReplay.addEventListener('click', () => {
+      if (!state.board || !state.session || state.session.status !== 'playing') return;
+      const rem = state.evalInfo ? state.evalInfo.remainingLayers : 0;
+      const mode = rem > 1 ? 'extract' : 'preview';
+      startOnboardDemo(state.demo, state.board, { mode, isReplay: true });
+      syncDemoControlsUI();
+      updateStatsUI();
+    });
+  }
   dom.btnNextQuick.addEventListener('click', handleNext);
   dom.btnWinRetry.addEventListener('click', handleRestart);
   dom.btnWinNext.addEventListener('click', handleNext);
@@ -1418,6 +1576,33 @@ function tick(nowMs) {
     stepBoardSpin(state.board, dtSec);
   }
 
+  // Step Level 1 auto-demo OR 8-second idle replay
+  if (state.board && state.demo.active) {
+    const dRes = stepOnboardDemo(state.demo, state.board, dt);
+    if (dRes.unwoundResult) {
+      settleUnwindMove(dRes.unwoundResult, { fromDemo: true });
+    }
+    if (dRes.finished) {
+      syncDemoControlsUI();
+      updateStatsUI();
+    }
+  } else if (
+    state.board &&
+    state.session &&
+    state.session.status === 'playing' &&
+    isLevel1Onboarding(state.modeId, state.level)
+  ) {
+    const idleRes = tickOnboardIdle(state.demo, state.board, dt, {
+      enabled: true,
+      isDragging: Boolean(state.activeDrag),
+    });
+    if (idleRes.triggered) {
+      showBoardToast('再看一次：按住发光的线头，往箭头方向拖出去', 2200);
+      syncDemoControlsUI();
+      updateStatsUI();
+    }
+  }
+
   if (state.board) {
     renderer.render({
       board: state.board,
@@ -1426,6 +1611,7 @@ function tick(nowMs) {
       activeDrag: state.activeDrag,
       hintPull: state.hintPull,
       tutorialGuide: getActiveTutorialGuide(),
+      demoState: state.demo,
       nowSec: nowMs * 0.001,
     });
   }
@@ -1505,6 +1691,11 @@ function exposeBridge() {
         status: state.session ? state.session.status : null,
         failReason: state.session ? state.session.failReason : null,
         boardLocked: isBoardLocked(),
+        demoActive: Boolean(state.demo?.active),
+        demoMode: state.demo?.mode || null,
+        demoPhase: state.demo?.phase || 'idle',
+        demoReplayCount: state.demo?.replayCount || 0,
+        openingDemoCompleted: Boolean(state.demo?.openingDemoCompleted),
         bootLoadMs: state.bootLoadMs,
         moves: state.session ? state.session.moves : 0,
         moveLimit: state.session ? state.session.moveLimit : null,
